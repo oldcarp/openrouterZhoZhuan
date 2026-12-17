@@ -11,6 +11,8 @@ import com.openrouter.relay.model.Message;
 import com.openrouter.relay.model.ModalityDetector;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
+import com.openrouter.relay.model.ModelTier;
+import com.openrouter.relay.model.VisionTranslator;
 import com.openrouter.relay.model.UserEntity;
 import com.openrouter.relay.quota.QuotaLedger;
 import com.openrouter.relay.router.ModelRouter;
@@ -19,6 +21,7 @@ import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -28,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.Objects;
 
+@Slf4j
 @RestController
 @RequestMapping("/v1/chat")
 @RequiredArgsConstructor
@@ -69,6 +73,9 @@ public class ChatController {
 
         String modality = modalityDetector.detect(request.getMessages(), request.getModality());
         request.setModality(modality);
+        if ("vision".equals(modality) && !hasHighTierVisionModel() && VisionTranslator.needsTranslation(request.getMessages())) {
+            return handleVisionTranslatedRequest(request, apiKey, user);
+        }
         Long context = modelRegistry.listByPool(modality).stream()
                 .map(ModelInfo::getContextLength)
                 .filter(Objects::nonNull)
@@ -94,6 +101,97 @@ public class ChatController {
         response.getXRelay().setModelPool(modality);
         recordUsage(apiKey, response.getModel(), response);
         return response;
+    }
+
+    private boolean hasHighTierVisionModel() {
+        return modelRegistry.listByPool("vision").stream()
+                .anyMatch(model -> ModelTier.HIGH == model.getTier());
+    }
+
+    private ChatResponse handleVisionTranslatedRequest(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
+        log.info("vision-translate path, messages={}", request.getMessages().size());
+        List<ModelInfo> visionCandidates = chooseVisionTranslatorCandidates(apiKey.getId(), request.getMessages());
+        ChatResponse translated = null;
+        ApiException lastError = null;
+        for (ModelInfo visionModel : visionCandidates) {
+            try {
+                translated = providerAdapter.chat(visionModel, request);
+                break;
+            } catch (ApiException exception) {
+                if (isNonRetryableVisionError(exception)) {
+                    throw exception;
+                }
+                lastError = exception;
+                modelRegistry.updateHealth(visionModel.getId(), 0.0D);
+            }
+        }
+        if (translated == null) {
+            throw lastError == null ? ApiException.unavailable("无可用视觉翻译模型") : lastError;
+        }
+        String description = extractContent(translated);
+        request.setMessages(VisionTranslator.translateImages(request.getMessages(), description));
+        request.setModality("text");
+        request.setModel("auto");
+
+        Long context = modelRegistry.listByPool("text").stream()
+                .map(ModelInfo::getContextLength)
+                .filter(Objects::nonNull)
+                .max(Long::compare)
+                .orElse(null);
+        List<Message> trimmed = contextTrimmer.trim(request.getMessages(), context, sessionMaxMessages, recentMessages);
+        request.setMessages(trimmed);
+
+        int tokenEstimate = estimateTokens(trimmed);
+        ModelInfo highModel = modelScheduler.choose("text", apiKey.getId(), tokenEstimate);
+        List<ModelInfo> highCandidates = modelRegistry.listByPool("text").stream()
+                .filter(ModelInfo::isEnabled)
+                .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
+                .toList();
+        String sessionId = resolveSessionId(request, user, apiKey);
+        request.setSessionId(sessionId);
+        if (!trimmed.isEmpty()) {
+            sessionStore.append(sessionId, trimmed.get(trimmed.size() - 1), highModel.getId());
+        }
+
+        ChatResponse response = switchOrchestrator.execute(request, highCandidates, sessionId);
+        response.getXRelay().setSessionId(sessionId);
+        response.getXRelay().setModelPool("text");
+        response.getXRelay().setSwitched(true);
+        response.getXRelay().setTranslated(true);
+        recordUsage(apiKey, response.getModel(), response);
+        return response;
+    }
+
+    private List<ModelInfo> chooseVisionTranslatorCandidates(String apiKeyId, List<Message> messages) {
+        int tokenEstimate = estimateTokens(messages);
+        List<ModelInfo> visionModels = modelRegistry.listByPool("vision").stream()
+                .filter(model -> ModelTier.LOW == model.getTier())
+                .filter(model -> model.getHealthScore() == null || model.getHealthScore() >= 0)
+                .toList();
+        if (visionModels.isEmpty()) {
+            visionModels = modelRegistry.listByPool("vision").stream()
+                    .filter(ModelInfo::isEnabled)
+                    .filter(item -> item.getHealthScore() == null || item.getHealthScore() >= 0)
+                    .toList();
+        }
+        List<ModelInfo> quotaEligible = visionModels.stream()
+                .filter(model -> quotaLedger.hasQuota(apiKeyId, model.getId(), tokenEstimate))
+                .toList();
+        return quotaEligible.isEmpty() ? visionModels : quotaEligible;
+    }
+
+    private boolean isNonRetryableVisionError(ApiException exception) {
+        return exception.getStatus().is4xxClientError() && exception.getStatus().value() != 404 && exception.getStatus().value() != 429;
+    }
+
+    private String extractContent(ChatResponse response) {
+        if (response.getChoices() != null && !response.getChoices().isEmpty() && response.getChoices().get(0).getMessage() != null) {
+            String content = response.getChoices().get(0).getMessage().getContent();
+            if (content != null && !content.isBlank()) {
+                return content;
+            }
+        }
+        return "[图片内容描述缺失]";
     }
 
     private void recordUsage(ApiKeyEntity apiKey, String modelId, ChatResponse response) {

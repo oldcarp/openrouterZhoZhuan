@@ -8,6 +8,7 @@ import com.openrouter.relay.model.DefaultModelCatalog;
 import com.openrouter.relay.model.ModelCategory;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
+import com.openrouter.relay.model.TierAssigner;
 import com.openrouter.relay.model.ModelSnapshot;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.OkHttpClient;
@@ -58,6 +59,7 @@ public class ModelSnapshotRefresher {
 
     public ModelSnapshot refresh() {
         List<ModelInfo> models = fetchRemoteSafely();
+        applyTier(models);
         LocalDateTime now = LocalDateTime.now();
         ModelSnapshot snapshot = new ModelSnapshot(LocalDate.now(), now, models);
         snapshotStore.save(snapshot);
@@ -102,6 +104,18 @@ public class ModelSnapshotRefresher {
         } catch (IOException exception) {
             log.warn("OpenRouter 模型拉取异常，使用本地快照: {}", exception.getMessage());
             return DefaultModelCatalog.models();
+        }
+    }
+
+    /**
+     * 以 DeepSeek 为性能基准，对当日收集到的免费模型进行档位划分。
+     */
+    private void applyTier(List<ModelInfo> models) {
+        List<ModelInfo> deepseekBenchmarks = models.stream()
+                .filter(model -> model.getId() != null && model.getId().toLowerCase().contains("deepseek"))
+                .toList();
+        for (ModelInfo model : models) {
+            model.setTier(TierAssigner.assign(model, deepseekBenchmarks));
         }
     }
 

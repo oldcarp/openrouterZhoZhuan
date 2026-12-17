@@ -37,3 +37,9 @@ target/
 *.log
 data/
 relay.db
+
+### Temp ###
+.tmp-compat/
+vision_req.json
+vision_direct.json
+vision_data.json

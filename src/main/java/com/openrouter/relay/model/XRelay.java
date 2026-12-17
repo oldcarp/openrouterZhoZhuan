@@ -13,6 +13,7 @@ public class XRelay {
     private String sessionId;
     private String modelPool;
     private Boolean switched;
+    private Boolean translated;
     private Integer quotaUsed;
     private Integer quotaLimit;
 }

@@ -36,6 +36,8 @@ public class EntityModel {
 
     @Column(length = 16)
     private String priority;
+    @Column(length = 16)
+    private String tier;
 
     @Column(length = 1024)
     private String description;
