@@ -1,0 +1,39 @@
+package com.openrouter.relay.config;
+
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@Getter
+@Setter
+@ConfigurationProperties(prefix = "relay")
+public class RelayProperties {
+    private final Upstream upstream = new Upstream();
+    private final RateLimit rateLimit = new RateLimit();
+    private final Session session = new Session();
+
+    @Getter
+    @Setter
+    public static class Upstream {
+        private String baseUrl = "https://openrouter.ai/api/v1";
+        private String apiKey = "";
+        private int connectTimeoutMillis = 5_000;
+        private int readTimeoutMillis = 120_000;
+        private int maxRetries = 2;
+    }
+
+    @Getter
+    @Setter
+    public static class RateLimit {
+        private int globalRpm = 500;
+        private int ipRpm = 20;
+        private int queueCapacity = 100;
+    }
+
+    @Getter
+    @Setter
+    public static class Session {
+        private int maxMessages = 40;
+        private int retentionDays = 30;
+    }
+}
