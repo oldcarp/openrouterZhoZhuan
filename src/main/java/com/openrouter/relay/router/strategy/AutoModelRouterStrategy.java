@@ -13,7 +13,7 @@ public class AutoModelRouterStrategy implements RouterStrategy {
     public ModelInfo select(ChatRequest request, List<ModelInfo> candidates) {
         String modality = normalizeModality(request.getModality());
         boolean needsReasoning = needsReasoning(request);
-        boolean needsTools = request.getTools() != null && !request.getTools().isEmpty();
+        boolean needsTools = needsTools(request);
         List<ModelInfo> pool = candidates.stream()
                 .filter(model -> modality.equalsIgnoreCase(model.getModality()))
                 .filter(model -> Boolean.TRUE.equals(model.getChinaAvailable()) || "text".equals(modality))
@@ -33,6 +33,10 @@ public class AutoModelRouterStrategy implements RouterStrategy {
 
     private boolean needsReasoning(ChatRequest request) {
         return request.getMetadata() != null && Boolean.TRUE.equals(request.getMetadata().get("reasoning"));
+    }
+
+    private boolean needsTools(ChatRequest request) {
+        return request.getTools() != null && !request.getTools().isEmpty();
     }
 
     private int parsePriority(String priority) {

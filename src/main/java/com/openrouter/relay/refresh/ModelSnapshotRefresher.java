@@ -127,7 +127,7 @@ public class ModelSnapshotRefresher {
         String modality = modalities.contains("text") && modalities.stream().anyMatch(item -> !item.equals("text"))
                 ? "vision"
                 : "text";
-        boolean reasoning = parameters.contains("reasoning_effort");
+        boolean reasoning = parameters.contains("reasoning") || parameters.contains("reasoning_effort");
         boolean tools = parameters.contains("tools") || parameters.contains("tool_choice");
         int priority = id.contains("glm") ? 0 : id.contains("nemotron") ? 1 : 9;
         return ModelInfo.builder()

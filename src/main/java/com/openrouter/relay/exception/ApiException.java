@@ -6,11 +6,17 @@ public class ApiException extends RuntimeException {
 
     private final HttpStatus status;
     private final String code;
+    private final long retryAfterMillis;
 
     public ApiException(HttpStatus status, String code, String message) {
+        this(status, code, message, 0L);
+    }
+
+    public ApiException(HttpStatus status, String code, String message, long retryAfterMillis) {
         super(message);
         this.status = status;
         this.code = code;
+        this.retryAfterMillis = retryAfterMillis;
     }
 
     public HttpStatus getStatus() {
@@ -19,6 +25,10 @@ public class ApiException extends RuntimeException {
 
     public String getCode() {
         return code;
+    }
+
+    public long getRetryAfterMillis() {
+        return retryAfterMillis;
     }
 
     public static ApiException badRequest(String message) {
@@ -39,6 +49,10 @@ public class ApiException extends RuntimeException {
 
     public static ApiException rateLimited(String message) {
         return new ApiException(HttpStatus.TOO_MANY_REQUESTS, "rate_limited", message);
+    }
+
+    public static ApiException rateLimited(String message, long retryAfterMillis) {
+        return new ApiException(HttpStatus.TOO_MANY_REQUESTS, "rate_limited", message, retryAfterMillis);
     }
 
     public static ApiException upstream(String message) {

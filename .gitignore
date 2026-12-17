@@ -33,6 +33,8 @@ bin/
 
 ### Maven ###
 target/
+.mvn-wrapper.jar
+.mvn-wrapper.properties
 *.class
 *.log
 data/

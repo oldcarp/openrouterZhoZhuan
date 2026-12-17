@@ -8,26 +8,75 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * 健康探测遵循两项约束：
+ * 1. 上游免费模型按出口 IP 限制，探测必须限制并发，避免自身耗尽 RPM。
+ * 2. 在途请求尚未结束前不能覆盖健康分，避免把正在处理请求的模型误判为不可用。
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class ModelHealthProbeScheduler {
 
+    private static final int PROBE_CONCURRENCY = 1;
+    private static final long COOLDOWN_MILLIS = 900_000L;
+
     private final ModelRegistry modelRegistry;
     private final ProviderAdapter providerAdapter;
+    private final ExecutorService probeExecutor = Executors.newFixedThreadPool(PROBE_CONCURRENCY, runnable -> {
+        Thread thread = new Thread(runnable, "model-health-probe");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicBoolean probing = new AtomicBoolean();
 
     @Scheduled(fixedDelayString = "${relay.health.probe-interval-millis:300000}",
             initialDelayString = "${relay.health.probe-initial-delay-millis:60000}")
     public void probe() {
-        List<ModelInfo> models = modelRegistry.listEnabled();
-        for (ModelInfo model : models) {
-            boolean healthy = providerAdapter.probe(model);
+        if (!probing.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            List<ModelInfo> models = modelRegistry.listEnabled();
+            long now = Instant.now().toEpochMilli();
+            models.stream()
+                    .filter(model -> !inCooldown(model, now))
+                    .forEach(model -> probeExecutor.submit(() -> probeModel(model)));
+        } finally {
+            // 任务可能仍在线程池中执行，延迟关闭探测开关，确保健康状态不会被重复覆盖。
+            probeExecutor.shutdown();
+            try {
+                if (!probeExecutor.awaitTermination(60, TimeUnit.SECONDS)) {
+                    probeExecutor.shutdownNow();
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                probeExecutor.shutdownNow();
+            }
+            probing.set(false);
+        }
+    }
+
+    private void probeModel(ModelInfo model) {
+        boolean healthy = providerAdapter.probe(model);
+        long now = Instant.now().toEpochMilli();
+        if (!inCooldown(model, now)) {
             modelRegistry.updateHealth(model.getId(), healthy ? 100.0D : 0.0D);
             if (!healthy) {
                 log.warn("模型健康探测失败: {}", model.getId());
             }
         }
+    }
+
+    private boolean inCooldown(ModelInfo model, long now) {
+        return model.getUpdatedAt() != null
+                && now - model.getUpdatedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli() < COOLDOWN_MILLIS;
     }
 }

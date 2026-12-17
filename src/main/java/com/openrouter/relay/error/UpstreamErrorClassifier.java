@@ -31,7 +31,7 @@ public class UpstreamErrorClassifier {
 
     public ApiException toApiException(UpstreamError error) {
         return switch (error.getType()) {
-            case RATE_LIMITED -> ApiException.rateLimited(error.getMessage());
+            case RATE_LIMITED -> ApiException.rateLimited(error.getMessage(), error.getRetryAfterMillis());
             case REGION_BLOCKED -> new ApiException(HttpStatus.FORBIDDEN, "region_blocked", error.getMessage());
             case AUTH -> ApiException.unauthorized(error.getMessage());
             case INVALID_REQUEST -> ApiException.badRequest(error.getMessage());

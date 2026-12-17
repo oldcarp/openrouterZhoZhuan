@@ -62,7 +62,9 @@ public class OpenRouterAdapter implements ProviderAdapter {
         try (Response response = httpClient.newCall(buildChatRequest(body).build()).execute()) {
             String responseBody = response.body() == null ? "" : response.body().string();
             if (!response.isSuccessful()) {
-                throw errorClassifier.toApiException(errorClassifier.classify(response.code(), responseBody));
+                UpstreamError error = errorClassifier.classify(response.code(), responseBody);
+                error.setRetryAfterMillis(parseRetryAfter(response.header("Retry-After")));
+                throw errorClassifier.toApiException(error);
             }
             JsonNode root = objectMapper.readTree(responseBody);
             ChatResponse.ChatResponseBuilder builder = ChatResponse.builder()
@@ -147,6 +149,18 @@ public class OpenRouterAdapter implements ProviderAdapter {
                 .header("Authorization", "Bearer " + upstream.getApiKey())
                 .header("HTTP-Referer", "openrouter-relay")
                 .header("X-Title", "OpenRouter Relay");
+    }
+
+    private long parseRetryAfter(String retryAfter) {
+        if (retryAfter == null || retryAfter.isBlank()) {
+            return 0L;
+        }
+        try {
+            long seconds = Long.parseLong(retryAfter.trim());
+            return Math.max(0L, seconds) * 1000L;
+        } catch (NumberFormatException exception) {
+            return 0L;
+        }
     }
 
     private ArrayNode serializeMessages(List<Message> messages) {

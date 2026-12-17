@@ -1,29 +1,57 @@
-# 开发日志：以 DeepSeek 为基准的档位划分与视觉翻译流程
+# 开发日志：限流策略化、能力路由与上游限流退避
 
 日期：2026-12-17
 
-## 一、档位划分机制
+## 一、阶段判断
 
-- 新增 `ModelTier` 枚举（HIGH/LOW），以 DeepSeek 为性能基准。
-- 新增 `TierAssigner`：视觉模型归 LOW；纯文本模型以 DeepSeek 基准优先级数值比较，小于等于基准归 HIGH。
-- `ModelSnapshotRefresher.applyTier()` 在每日快照刷新时对当日收集的免费模型分档，写入 `ModelInfo.tier`。
-- `EntityModel`、`ModelRegistry`、`ModelInfo` 同步增加 `tier` 字段读写映射。
-- `/v1/models/status` 接口暴露 `tier` 字段。
+- 对照开发规划文档，第三至五阶段核心链路已完成。
+- 当前进入第四阶段正式化：把出口 IP 限流与路由能力过滤从临时实现整理为可扩展策略。
+- 结合真实上游测试，进一步收紧限流并实现上游 429 精确退避。
 
-## 二、低档视觉翻译 → 高档处理流程
+## 二、限流策略化
 
-- 新增 `VisionTranslator`：`needsTranslation()` 检测媒体，`translateImages()` 将媒体部分替换为"原文本+图片描述"文本。
-- `ChatController` 在 `auto` 请求检测到图文且高档无视觉能力时，进入 `handleVisionTranslatedRequest()`：
-  1. 从 LOW 档视觉模型选候选，逐个调用翻译，失败自动切换备选。
-  2. 提取描述，翻译消息转为纯文本。
-  3. 切换为 text 模态，交由高档模型处理。
-- 响应 `xrelay.translated=true`、`switched=true`、`modelPool=text`。
+- 新增 `RateLimitStrategy` 接口，使入口限流可替换、可扩展。
+- 新增 `IpRateLimitStrategy`，按出口 IP 精确统计一分钟滑动窗口。
+- 窗口过期时间设为两分钟，避免最后一个请求在窗口边界被提前清除。
+- `RateLimitInterceptor` 只负责接入策略，不直接承载窗口实现。
 
-## 三、多模态反序列化修复
+## 三、业务能力路由
 
-- `Message` 改用 `@JsonCreator`，兼容 `content` 为字符串或数组，数组自动绑定 `contentParts`。
+- `AutoModelRouterStrategy` 继续以 `architecture.input_modalities` 与 `supported_parameters` 为能力依据。
+- 请求携带 `tools` 时仅选择支持工具调用的模型。
+- 请求携带 `metadata.reasoning=true` 时仅选择支持推理的模型。
+- 额度与健康调度策略保持“低用量优先、健康优先、优先级兜底”的排序语义。
 
-## 四、验证
+## 四、模型快照与推理识别
 
-- 全量测试 43 个通过，BUILD SUCCESS。
-- 端到端验证：图文请求经低档视觉翻译后由高档模型处理成功。
+- `ModelSnapshotStore` 增加 JSON 持久化，服务重启后可从 `data/model-snapshot.json` 恢复最近快照。
+- `ModelSnapshotCodec` 注册 Java 8 时间模块，保证快照日期时间可靠序列化。
+- 推理能力同时识别 `reasoning` 与 `reasoning_effort` 两个上游参数名，避免能力误判。
+
+## 五、健康探测优化
+
+- `ModelHealthProbeScheduler` 限制单并发探测，避免自身消耗上游免费 RPM。
+- 探测间隔调整为 15 分钟，初始延迟 3 分钟，健康冷却同步延长到 15 分钟。
+- 在途请求未结束时不覆盖健康分，避免把正在处理请求的模型误判为不可用。
+
+## 六、上游限流退避
+
+- `OpenRouterAdapter` 解析上游响应头 `Retry-After`，将秒数转换为毫秒。
+- `UpstreamError` 与 `ApiException` 增加 `retryAfterMillis`，将上游退避时间传递到调度层。
+- `ModelSwitchOrchestrator` 在上游返回 429 时，优先使用 `Retry-After` 时间退避重试，最多 3 次；无该头时使用默认 30 秒。
+- 入口 IP 限流从 20 RPM 收紧到 5 RPM，降低触发上游免费额度限流的概率。
+
+## 七、构建与验证
+
+- 项目使用 Maven Wrapper，启动脚本固定使用 IDEA 捆绑 JDK 21。
+- 使用 `mvnw.cmd clean test` 全量验证。
+- 全量测试 49 项，失败 0，错误 0，`BUILD SUCCESS`。
+
+## 八、后续工作方向
+
+1. **模型限流状态记录**：在上游返回 429 时记录模型限流时间，调度层在冷却期内避开该模型，减少重复触发上游限流。
+2. **健康冷却持久化**：将模型健康冷却状态写入 SQLite 或快照文件，避免服务重启后冷却丢失，导致短时间内重复探测。
+3. **请求并发控制**：引入有界请求队列，限制同时向上游发起的请求数，避免多用户并发时一次性消耗免费 RPM。
+4. **调度策略扩展**：支持基于请求权重、用户优先级、模型成本的调度策略，进一步贴近“免费额度精打细算”的目标。
+5. **真实在线回归**：在限流恢复后，启动服务进行端到端聊天、模型列表、健康状态和切换审计的真实验证。
+6. **可观测性增强**：增加切换原因、限流次数、退避时长等指标，便于监控免费额度消耗和调度效果。
