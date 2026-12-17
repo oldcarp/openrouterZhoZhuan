@@ -36,6 +36,7 @@ public class ModelController {
             status.put("tools", model.getTools());
             status.put("context_length", model.getContextLength());
             status.put("priority", model.getPriority());
+            status.put("tier", model.getTier() == null ? null : model.getTier().name());
             status.put("updated_at", model.getUpdatedAt());
             return status;
         }).toList();

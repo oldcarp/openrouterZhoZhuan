@@ -69,6 +69,7 @@ public class ModelRegistry {
                 .supportedParameters(splitList(entity.getSupportedParameters()))
                 .enabled(entity.isEnabled())
                 .priority(entity.getPriority())
+                .tier(parseTier(entity.getTier()))
                 .healthScore(entity.getHealthScore())
                 .chinaAvailable(entity.isChinaAvailable())
                 .updatedAt(entity.getUpdatedAt())
@@ -89,6 +90,7 @@ public class ModelRegistry {
         entity.setSupportedParameters(String.join(",", model.getSupportedParameters()));
         entity.setEnabled(model.isEnabled());
         entity.setPriority(model.getPriority());
+            entity.setTier(model.getTier() == null ? null : model.getTier().name());
         entity.setChinaAvailable(Boolean.TRUE.equals(model.getChinaAvailable()));
         entity.setHealthScore(model.getHealthScore() == null ? 100.0D : model.getHealthScore());
         entity.setUpdatedAt(now);
@@ -111,6 +113,16 @@ public class ModelRegistry {
             return Integer.parseInt(priority == null ? "99" : priority);
         } catch (NumberFormatException exception) {
             return 99;
+        }
+    }
+    private ModelTier parseTier(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return ModelTier.valueOf(value);
+        } catch (IllegalArgumentException exception) {
+            return null;
         }
     }
 }

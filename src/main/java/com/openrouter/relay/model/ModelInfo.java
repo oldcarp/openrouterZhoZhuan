@@ -26,6 +26,7 @@ public class ModelInfo {
     private List<String> supportedParameters;
     private boolean enabled;
     private String priority;
+    private ModelTier tier;
     private Double healthScore;
     private LocalDateTime updatedAt;
 }
