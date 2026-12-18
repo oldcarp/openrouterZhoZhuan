@@ -7,9 +7,9 @@
 - 统一入口：`POST /v1/chat/completions`
 - 用户认证与 API Key 鉴权：`POST /v1/auth/register`、`POST /v1/auth/login`、`POST /v1/auth/keys`
 - 模型列表与健康状态：`GET /v1/models`、`GET /v1/models/status`
-- 会话管理：`POST /v1/sessions`、`GET /v1/sessions`、`GET /v1/sessions/{session_id}`，会话持久化到 SQLite
+- 会话管理：`POST /v1/sessions`、`GET /v1/sessions`、`GET /v1/sessions/{session_id}`，会话持久化到 SQLite，并支持按保留天数定时清理过期会话
 - 模型自动路由：文本/视觉自动识别，并按 `reasoning`、`tools` 与 `architecture.input_modalities` 过滤能力
-- 额度与健康调度：按 API Key 按日额度、健康分、优先级选择模型，额度按模型持久化到 SQLite，并排除 429 冷却中的模型
+- 额度与健康调度：按 API Key 按日额度、健康分、优先级选择模型，支持请求级 `priority` 与 `weight`，额度按模型持久化到 SQLite，并排除 429 冷却中的模型
 - 无缝切换：上游 429、区域 403、超时等失败自动切换到同池备选模型，429 冷却状态持久化并随每日刷新保留
 - 切换审计：`GET /v1/switches`，审计记录持久化到 SQLite
 - 每日模型刷新：`POST /v1/models/refresh`，并支持定时拉取 OpenRouter 免费模型

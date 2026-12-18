@@ -55,6 +55,11 @@ public class InMemorySessionStore implements SessionStore {
     }
 
     @Override
+    public Session save(Session session) {
+        sessions.put(session.getId(), session);
+        return session;
+    }
+
     public List<Session> list(String userId) {
         return sessions.values().stream()
                 .filter(session -> session.getUserId().equals(userId))

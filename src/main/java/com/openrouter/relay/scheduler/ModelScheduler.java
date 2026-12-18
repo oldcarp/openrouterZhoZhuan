@@ -20,8 +20,12 @@ public class ModelScheduler {
     }
 
     public ModelInfo choose(String pool, String apiKeyId, int tokenEstimate) {
+        return choose(pool, apiKeyId, tokenEstimate, 0, 1.0D);
+    }
+
+    public ModelInfo choose(String pool, String apiKeyId, int tokenEstimate, int requiredPriority, double requestWeight) {
         List<ModelInfo> candidates = modelRegistry.listByPool(pool);
-        return schedulerStrategy.choose(candidates, quotaLedger, apiKeyId, tokenEstimate);
+        return schedulerStrategy.choose(candidates, quotaLedger, apiKeyId, tokenEstimate, requiredPriority, requestWeight);
     }
 
     public ModelRegistry registry() {

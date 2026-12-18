@@ -19,9 +19,9 @@ import com.openrouter.relay.router.ModelRouter;
 import com.openrouter.relay.scheduler.ModelScheduler;
 import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
+import com.openrouter.relay.model.Session;
 import com.openrouter.relay.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -35,7 +35,6 @@ import java.util.Objects;
 @Slf4j
 @RestController
 @RequestMapping("/v1/chat")
-@RequiredArgsConstructor
 public class ChatController {
 
     private final ModelRouter modelRouter;
@@ -56,6 +55,26 @@ public class ChatController {
     @Value("${relay.context.recent-messages:10}")
     private int recentMessages;
 
+    public ChatController(ModelRouter modelRouter,
+                          ModelScheduler modelScheduler,
+                          ModelRegistry modelRegistry,
+                          ProviderAdapter providerAdapter,
+                          SessionStore sessionStore,
+                          QuotaLedger quotaLedger,
+                          RelayMetrics metrics,
+                          ModelSwitchOrchestrator switchOrchestrator,
+                          UpstreamRequestGate upstreamRequestGate) {
+        this.modelRouter = modelRouter;
+        this.modelScheduler = modelScheduler;
+        this.modelRegistry = modelRegistry;
+        this.providerAdapter = providerAdapter;
+        this.sessionStore = sessionStore;
+        this.quotaLedger = quotaLedger;
+        this.metrics = metrics;
+        this.switchOrchestrator = switchOrchestrator;
+        this.upstreamRequestGate = upstreamRequestGate;
+    }
+
     @PostMapping("/completions")
     public ChatResponse completions(@RequestBody ChatRequest request, HttpServletRequest httpRequest) {
         ApiKeyEntity apiKey = authenticatedApiKey(httpRequest);
@@ -63,14 +82,24 @@ public class ChatController {
         if (request.getMessages() == null || request.getMessages().isEmpty()) {
             throw ApiException.badRequest("messages 不能为空");
         }
+
         String requested = request.getModel();
         if (requested != null && !requested.isBlank() && !"auto".equalsIgnoreCase(requested)) {
-            ChatResponse response = providerAdapter.chat(modelRouter.route(request), request);
-            response.getXRelay().setSessionId(resolveSessionId(request, user, apiKey));
-            response.getXRelay().setModelPool(modelRegistry.find(requested).map(ModelInfo::getModality).orElse("text"));
-            response.getXRelay().setSwitched(false);
-            recordUsage(apiKey, requested, response);
-            return response;
+            String sessionId = resolveSessionId(request, user, apiKey);
+            request.setSessionId(sessionId);
+            ModelInfo routed = modelRouter.route(request);
+            ChatResponse response;
+            AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
+            try {
+                response = providerAdapter.chat(routed, request);
+                response.getXRelay().setSessionId(sessionId);
+                response.getXRelay().setModelPool(routed.getModality());
+                response.getXRelay().setSwitched(false);
+                recordUsage(apiKey, requested, response);
+                return response;
+            } finally {
+                closeSlot(upstreamSlot);
+            }
         }
 
         String modality = modalityDetector.detect(request.getMessages(), request.getModality());
@@ -78,6 +107,7 @@ public class ChatController {
         if ("vision".equals(modality) && !hasHighTierVisionModel() && VisionTranslator.needsTranslation(request.getMessages())) {
             return handleVisionTranslatedRequest(request, apiKey, user);
         }
+
         Long context = modelRegistry.listByPool(modality).stream()
                 .map(ModelInfo::getContextLength)
                 .filter(Objects::nonNull)
@@ -87,7 +117,8 @@ public class ChatController {
         request.setMessages(trimmed);
 
         int tokenEstimate = estimateTokens(trimmed);
-        ModelInfo model = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate);
+        ModelInfo model = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate,
+                parsePriority(request.getPriority()), parseWeight(request.getWeight()));
         List<ModelInfo> candidates = modelRegistry.listByPool(modality).stream()
                 .filter(ModelInfo::isEnabled)
                 .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
@@ -98,11 +129,25 @@ public class ChatController {
             sessionStore.append(sessionId, trimmed.get(trimmed.size() - 1), model.getId());
         }
 
-        ChatResponse response = switchOrchestrator.execute(request, candidates, sessionId);
-        response.getXRelay().setSessionId(sessionId);
-        response.getXRelay().setModelPool(modality);
-        recordUsage(apiKey, response.getModel(), response);
-        return response;
+        ChatResponse response;
+        AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
+        try {
+            response = switchOrchestrator.execute(request, candidates, sessionId);
+            response.getXRelay().setSessionId(sessionId);
+            response.getXRelay().setModelPool(modality);
+            recordUsage(apiKey, response.getModel(), response);
+            return response;
+        } finally {
+            closeSlot(upstreamSlot);
+        }
+    }
+
+    private void closeSlot(AutoCloseable upstreamSlot) {
+        try {
+            upstreamSlot.close();
+        } catch (Exception ignored) {
+            // 上游并发许可释放失败不影响请求结果。
+        }
     }
 
     private boolean hasHighTierVisionModel() {
@@ -128,7 +173,7 @@ public class ChatController {
             }
         }
         if (translated == null) {
-            throw lastError == null ? ApiException.unavailable("无可用视觉翻译模型") : lastError;
+            throw lastError == null ? ApiException.unavailable("无可用低档视觉翻译模型") : lastError;
         }
         String description = extractContent(translated);
         request.setMessages(VisionTranslator.translateImages(request.getMessages(), description));
@@ -144,7 +189,8 @@ public class ChatController {
         request.setMessages(trimmed);
 
         int tokenEstimate = estimateTokens(trimmed);
-        ModelInfo highModel = modelScheduler.choose("text", apiKey.getId(), tokenEstimate);
+        ModelInfo highModel = modelScheduler.choose("text", apiKey.getId(), tokenEstimate,
+                parsePriority(request.getPriority()), parseWeight(request.getWeight()));
         List<ModelInfo> highCandidates = modelRegistry.listByPool("text").stream()
                 .filter(ModelInfo::isEnabled)
                 .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
@@ -155,13 +201,19 @@ public class ChatController {
             sessionStore.append(sessionId, trimmed.get(trimmed.size() - 1), highModel.getId());
         }
 
-        ChatResponse response = switchOrchestrator.execute(request, highCandidates, sessionId);
-        response.getXRelay().setSessionId(sessionId);
-        response.getXRelay().setModelPool("text");
-        response.getXRelay().setSwitched(true);
-        response.getXRelay().setTranslated(true);
-        recordUsage(apiKey, response.getModel(), response);
-        return response;
+        ChatResponse response;
+        AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
+        try {
+            response = switchOrchestrator.execute(request, highCandidates, sessionId);
+            response.getXRelay().setSessionId(sessionId);
+            response.getXRelay().setModelPool("text");
+            response.getXRelay().setSwitched(true);
+            response.getXRelay().setTranslated(true);
+            recordUsage(apiKey, response.getModel(), response);
+            return response;
+        } finally {
+            closeSlot(upstreamSlot);
+        }
     }
 
     private List<ModelInfo> chooseVisionTranslatorCandidates(String apiKeyId, List<Message> messages) {
@@ -193,7 +245,7 @@ public class ChatController {
                 return content;
             }
         }
-        return "[图片内容描述缺失]";
+        return "[图像内容描述缺失]";
     }
 
     private void recordUsage(ApiKeyEntity apiKey, String modelId, ChatResponse response) {
@@ -205,6 +257,14 @@ public class ChatController {
         metrics.recordChat(response.getModel(), true);
     }
 
+    private int parsePriority(Integer priority) {
+        return priority == null ? 0 : Math.max(0, priority);
+    }
+
+    private double parseWeight(Double weight) {
+        return weight == null ? 1.0D : Math.max(0.1D, weight);
+    }
+
     private int estimateTokens(List<Message> messages) {
         return messages.stream()
                 .mapToInt(message -> (message.getContent() == null ? 0 : message.getContent().length()) / 4 + 8)
@@ -213,6 +273,16 @@ public class ChatController {
 
     private String resolveSessionId(ChatRequest request, UserEntity user, ApiKeyEntity apiKey) {
         if (request.getSessionId() != null && !request.getSessionId().isBlank()) {
+            String existing = sessionStore.find(request.getSessionId())
+                    .filter(session -> session.getUserId().equals(user.getId()))
+                    .map(Session::getId)
+                    .orElse(null);
+            if (existing != null) {
+                return existing;
+            }
+            Session created = sessionStore.create(user.getId(), apiKey.getId());
+            created.setId(request.getSessionId());
+            sessionStore.save(created);
             return request.getSessionId();
         }
         return sessionStore.create(user.getId(), apiKey.getId()).getId();
@@ -223,7 +293,7 @@ public class ChatController {
         if (key instanceof ApiKeyEntity entity) {
             return entity;
         }
-        throw ApiException.unauthorized("未认证 API Key");
+        throw ApiException.unauthorized("缺少 API Key");
     }
 
     private UserEntity authenticatedUser(HttpServletRequest request) {

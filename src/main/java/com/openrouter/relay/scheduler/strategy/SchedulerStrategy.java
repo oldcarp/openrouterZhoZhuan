@@ -8,4 +8,7 @@ import java.util.List;
 public interface SchedulerStrategy {
 
     ModelInfo choose(List<ModelInfo> candidates, QuotaLedger quotaLedger, String apiKeyId, int tokenEstimate);
+
+    ModelInfo choose(List<ModelInfo> candidates, QuotaLedger quotaLedger, String apiKeyId,
+                     int tokenEstimate, int requiredPriority, double requestWeight);
 }

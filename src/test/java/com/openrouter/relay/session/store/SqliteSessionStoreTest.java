@@ -27,7 +27,7 @@ class SqliteSessionStoreTest {
         entity.setMessagesJson("[]");
         when(repository.findById("s-1")).thenReturn(java.util.Optional.of(entity));
         when(repository.save(any(SessionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        SqliteSessionStore store = new SqliteSessionStore(repository, new ObjectMapper());
+        SqliteSessionStore store = new SqliteSessionStore(repository, new ObjectMapper(), 30);
 
         Session created = store.create("u-1", "key-1");
         assertThat(created.getId()).isNotBlank();

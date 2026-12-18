@@ -9,6 +9,7 @@ import java.util.Optional;
 public interface SessionStore {
     Session create(String userId, String apiKeyId);
     Session append(String sessionId, Message message, String modelId);
+    Session save(Session session);
     Optional<Session> find(String sessionId);
     List<Session> list(String userId);
 }

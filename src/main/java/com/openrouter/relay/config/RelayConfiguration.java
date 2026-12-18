@@ -108,7 +108,7 @@ public class RelayConfiguration implements WebMvcConfigurer {
 
     @Bean
     public SessionStore sessionStore(SessionRepository sessionRepository) {
-        return new SqliteSessionStore(sessionRepository, relayObjectMapper());
+        return new SqliteSessionStore(sessionRepository, relayObjectMapper(), properties.getSession().getRetentionDays());
     }
 
     @Bean

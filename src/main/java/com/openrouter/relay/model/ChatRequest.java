@@ -18,10 +18,13 @@ import java.util.Map;
 public class ChatRequest {
     private String model;
     private List<Message> messages;
+    @JsonProperty("session_id")
     private String sessionId;
     private String modality;
     @JsonProperty("max_tokens")
     private Integer maxTokens;
+    private Integer priority;
+    private Double weight;
     private Double temperature;
     private List<Tool> tools;
     private Boolean stream;

@@ -21,6 +21,7 @@ public class SqliteSessionStore implements SessionStore {
 
     private final SessionRepository sessionRepository;
     private final ObjectMapper objectMapper;
+    private final int retentionDays;
 
     @Override
     public Session create(String userId, String apiKeyId) {
@@ -34,6 +35,7 @@ public class SqliteSessionStore implements SessionStore {
         entity.setMessageCount(0);
         entity.setCreatedAt(LocalDateTime.now());
         entity.setUpdatedAt(LocalDateTime.now());
+        entity.setExpiresAt(entity.getUpdatedAt().plusDays(retentionDays));
         sessionRepository.save(entity);
         return toSession(entity);
     }
@@ -48,6 +50,7 @@ public class SqliteSessionStore implements SessionStore {
         entity.setMessageCount(messages.size());
         entity.setCurrentModel(modelId);
         entity.setUpdatedAt(LocalDateTime.now());
+        entity.setExpiresAt(entity.getUpdatedAt().plusDays(retentionDays));
         sessionRepository.save(entity);
         return toSession(entity);
     }
@@ -58,6 +61,22 @@ public class SqliteSessionStore implements SessionStore {
     }
 
     @Override
+    public Session save(Session session) {
+        SessionEntity entity = sessionRepository.findById(session.getId()).orElseGet(SessionEntity::new);
+        entity.setId(session.getId());
+        entity.setUserId(session.getUserId());
+        entity.setApiKeyId(session.getApiKeyId());
+        entity.setCurrentModel(session.getCurrentModel());
+        entity.setMessagesJson(writeMessages(session.getMessages()));
+        entity.setMessageCount(session.getMessageCount());
+        entity.setStatus("active");
+        entity.setCreatedAt(LocalDateTime.now());
+        entity.setUpdatedAt(LocalDateTime.now());
+        entity.setExpiresAt(LocalDateTime.now().plusDays(retentionDays));
+        sessionRepository.save(entity);
+        return toSession(entity);
+    }
+
     public List<Session> list(String userId) {
         return sessionRepository.findByUserIdOrderByUpdatedAtDesc(userId).stream()
                 .map(this::toSession)
