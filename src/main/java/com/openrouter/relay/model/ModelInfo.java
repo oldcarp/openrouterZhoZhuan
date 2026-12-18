@@ -29,4 +29,6 @@ public class ModelInfo {
     private ModelTier tier;
     private Double healthScore;
     private LocalDateTime updatedAt;
+    private LocalDateTime rateLimitedUntil;
+    private Integer rateLimitCount;
 }

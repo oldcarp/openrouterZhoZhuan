@@ -11,18 +11,23 @@ import com.openrouter.relay.api.interceptor.RateLimitInterceptor;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ModelRegistry;
 import com.openrouter.relay.model.ModelRepository;
+import com.openrouter.relay.model.SessionRepository;
 import com.openrouter.relay.quota.QuotaLedger;
-import com.openrouter.relay.quota.ledger.PerApiKeyQuotaLedger;
+import com.openrouter.relay.quota.ledger.QuotaUsageRepository;
+import com.openrouter.relay.quota.ledger.SqliteQuotaLedger;
 import com.openrouter.relay.refresh.ModelSnapshotRefresher;
 import com.openrouter.relay.refresh.ModelSnapshotStore;
 import com.openrouter.relay.router.ModelRouter;
 import com.openrouter.relay.router.strategy.AutoModelRouterStrategy;
+import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.scheduler.ModelScheduler;
+import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
+import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import com.openrouter.relay.session.SessionStore;
-import com.openrouter.relay.session.store.InMemorySessionStore;
+import com.openrouter.relay.session.store.SqliteSessionStore;
 import okhttp3.OkHttpClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -97,18 +102,18 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public RateLimitInterceptor rateLimitInterceptor() {
-        return new RateLimitInterceptor(properties);
+    public RateLimitInterceptor rateLimitInterceptor(RelayMetrics metrics) {
+        return new RateLimitInterceptor(properties, metrics);
     }
 
     @Bean
-    public SessionStore sessionStore() {
-        return new InMemorySessionStore();
+    public SessionStore sessionStore(SessionRepository sessionRepository) {
+        return new SqliteSessionStore(sessionRepository, relayObjectMapper());
     }
 
     @Bean
-    public QuotaLedger quotaLedger() {
-        return new PerApiKeyQuotaLedger();
+    public QuotaLedger quotaLedger(QuotaUsageRepository quotaUsageRepository) {
+        return new SqliteQuotaLedger(quotaUsageRepository);
     }
 
     @Bean
@@ -117,21 +122,27 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
+    public UpstreamRequestGate upstreamRequestGate(RelayMetrics metrics) {
+        return new UpstreamRequestGate(properties.getUpstreamConcurrency().getMaxRequests(), metrics.registry());
+    }
+
+    @Bean
     public ModelScheduler modelScheduler(ModelRegistry registry, QuotaLedger quotaLedger) {
         return new ModelScheduler(new QuotaHealthSchedulerStrategy(), registry, quotaLedger);
     }
 
     @Bean
-    public SwitchRecorder switchRecorder() {
-        return new SwitchRecorder();
+    public SwitchRecorder switchRecorder(SwitchRecordRepository switchRecordRepository) {
+        return new SwitchRecorder(switchRecordRepository);
     }
 
     @Bean
     public ModelSwitchOrchestrator modelSwitchOrchestrator(ProviderAdapter providerAdapter,
                                                             ModelRegistry modelRegistry,
                                                             RelayMetrics metrics,
-                                                            SwitchRecorder switchRecorder) {
-        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder);
+                                                            SwitchRecorder switchRecorder,
+                                                            RelayMetrics switchMetrics) {
+        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder, switchMetrics);
     }
 
     @Bean

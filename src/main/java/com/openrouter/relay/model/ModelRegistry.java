@@ -49,10 +49,33 @@ public class ModelRegistry {
         });
     }
 
+    public void updateRateLimit(String id, LocalDateTime rateLimitedUntil) {
+        modelRepository.findById(id).ifPresent(model -> {
+            model.setRateLimitedUntil(rateLimitedUntil);
+            model.setRateLimitCount((model.getRateLimitCount() == null ? 0 : model.getRateLimitCount()) + 1);
+            model.setUpdatedAt(LocalDateTime.now());
+            modelRepository.save(model);
+        });
+    }
+
+    public void clearRateLimit(String id) {
+        modelRepository.findById(id).ifPresent(model -> {
+            model.setRateLimitedUntil(null);
+            modelRepository.save(model);
+        });
+    }
+
     public void replaceAll(List<ModelInfo> models) {
+        List<EntityModel> existing = modelRepository.findAll();
         modelRepository.deleteAll();
         LocalDateTime now = LocalDateTime.now();
-        models.forEach(model -> save(toEntity(model, now)));
+        for (ModelInfo model : models) {
+            EntityModel previous = existing.stream()
+                    .filter(item -> item.getId().equals(model.getId()))
+                    .findFirst()
+                    .orElse(null);
+            save(toEntity(model, now, previous));
+        }
     }
 
     private ModelInfo toModelInfo(EntityModel entity) {
@@ -73,10 +96,16 @@ public class ModelRegistry {
                 .healthScore(entity.getHealthScore())
                 .chinaAvailable(entity.isChinaAvailable())
                 .updatedAt(entity.getUpdatedAt())
+                .rateLimitedUntil(entity.getRateLimitedUntil())
+                .rateLimitCount(entity.getRateLimitCount())
                 .build();
     }
 
     private EntityModel toEntity(ModelInfo model, LocalDateTime now) {
+        return toEntity(model, now, null);
+    }
+
+    private EntityModel toEntity(ModelInfo model, LocalDateTime now, EntityModel previous) {
         EntityModel entity = new EntityModel();
         entity.setId(model.getId());
         entity.setName(model.getName());
@@ -90,10 +119,14 @@ public class ModelRegistry {
         entity.setSupportedParameters(String.join(",", model.getSupportedParameters()));
         entity.setEnabled(model.isEnabled());
         entity.setPriority(model.getPriority());
-            entity.setTier(model.getTier() == null ? null : model.getTier().name());
+        entity.setTier(model.getTier() == null ? null : model.getTier().name());
         entity.setChinaAvailable(Boolean.TRUE.equals(model.getChinaAvailable()));
         entity.setHealthScore(model.getHealthScore() == null ? 100.0D : model.getHealthScore());
         entity.setUpdatedAt(now);
+        if (previous != null) {
+            entity.setRateLimitedUntil(previous.getRateLimitedUntil());
+            entity.setRateLimitCount(previous.getRateLimitCount());
+        }
         return entity;
     }
 
@@ -115,6 +148,7 @@ public class ModelRegistry {
             return 99;
         }
     }
+
     private ModelTier parseTier(String value) {
         if (value == null || value.isBlank()) {
             return null;

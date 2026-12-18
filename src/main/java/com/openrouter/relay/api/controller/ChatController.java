@@ -17,6 +17,7 @@ import com.openrouter.relay.model.UserEntity;
 import com.openrouter.relay.quota.QuotaLedger;
 import com.openrouter.relay.router.ModelRouter;
 import com.openrouter.relay.scheduler.ModelScheduler;
+import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
@@ -45,6 +46,7 @@ public class ChatController {
     private final QuotaLedger quotaLedger;
     private final RelayMetrics metrics;
     private final ModelSwitchOrchestrator switchOrchestrator;
+    private final UpstreamRequestGate upstreamRequestGate;
     private final ModalityDetector modalityDetector = new ModalityDetector();
     private final ContextTrimmer contextTrimmer = new ContextTrimmer();
 

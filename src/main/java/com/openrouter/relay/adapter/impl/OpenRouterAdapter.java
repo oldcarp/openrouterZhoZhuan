@@ -70,7 +70,8 @@ public class OpenRouterAdapter implements ProviderAdapter {
             ChatResponse.ChatResponseBuilder builder = ChatResponse.builder()
                     .id("cmpl-" + UUID.randomUUID())
                     .object("chat.completion")
-                    .model(root.path("model").asText(model.getId()));
+                    .model(model.getId())
+                    .usage(root.hasNonNull("usage") ? toUsage(root.path("usage")) : null);
             JsonNode choices = root.path("choices");
             if (choices.isArray() && !choices.isEmpty()) {
                 JsonNode choice = choices.get(0);
@@ -86,17 +87,12 @@ public class OpenRouterAdapter implements ProviderAdapter {
                         .finishReason("stop")
                         .build()));
             }
-            if (root.has("usage")) {
-                JsonNode usage = root.path("usage");
-                builder.usage(Usage.builder()
-                        .promptTokens(usage.path("prompt_tokens").asInt())
-                        .completionTokens(usage.path("completion_tokens").asInt())
-                        .totalTokens(usage.path("total_tokens").asInt())
-                        .build());
-            }
+
             builder.xRelay(XRelay.builder()
                     .sessionId(request.getSessionId())
                     .modelPool(model.getModality())
+                    .modelUsed(model.getId())
+                    .upstreamModel(root.path("model").asText(model.getId()))
                     .switched(false)
                     .build());
             return builder.build();
@@ -149,6 +145,14 @@ public class OpenRouterAdapter implements ProviderAdapter {
                 .header("Authorization", "Bearer " + upstream.getApiKey())
                 .header("HTTP-Referer", "openrouter-relay")
                 .header("X-Title", "OpenRouter Relay");
+    }
+
+    private Usage toUsage(JsonNode usage) {
+        return Usage.builder()
+                .promptTokens(usage.path("prompt_tokens").asInt())
+                .completionTokens(usage.path("completion_tokens").asInt())
+                .totalTokens(usage.path("total_tokens").asInt())
+                .build();
     }
 
     private long parseRetryAfter(String retryAfter) {

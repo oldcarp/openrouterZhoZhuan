@@ -51,4 +51,6 @@ public class EntityModel {
     private boolean chinaAvailable;
     private double healthScore = 100.0D;
     private LocalDateTime updatedAt;
+    private LocalDateTime rateLimitedUntil;
+    private Integer rateLimitCount;
 }

@@ -11,6 +11,8 @@ public class RelayProperties {
     private final Upstream upstream = new Upstream();
     private final RateLimit rateLimit = new RateLimit();
     private final Session session = new Session();
+    private final Persistence persistence = new Persistence();
+    private final UpstreamConcurrency upstreamConcurrency = new UpstreamConcurrency();
 
     @Getter
     @Setter
@@ -28,6 +30,19 @@ public class RelayProperties {
         private int globalRpm = 500;
         private int ipRpm = 20;
         private int queueCapacity = 100;
+    }
+
+    @Getter
+    @Setter
+    public static class Persistence {
+        private boolean sessions = true;
+        private boolean quota = true;
+    }
+
+    @Getter
+    @Setter
+    public static class UpstreamConcurrency {
+        private int maxRequests = 4;
     }
 
     @Getter

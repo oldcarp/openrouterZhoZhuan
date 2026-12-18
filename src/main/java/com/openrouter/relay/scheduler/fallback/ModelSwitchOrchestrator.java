@@ -10,6 +10,7 @@ import com.openrouter.relay.metrics.RelayMetrics;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,11 +25,14 @@ public class ModelSwitchOrchestrator {
     private final ModelRegistry modelRegistry;
     private final RelayMetrics metrics;
     private final SwitchRecorder switchRecorder;
+    private final RelayMetrics switchMetrics;
 
     public ChatResponse execute(ChatRequest request, List<ModelInfo> fallbacks, String sessionId) {
         List<ModelInfo> attempts = new ArrayList<>();
         for (ModelInfo model : fallbacks) {
-            if (attempts.size() >= MAX_ATTEMPTS || !model.isEnabled()) {
+            if (attempts.size() >= MAX_ATTEMPTS
+                    || !model.isEnabled()
+                    || inRateLimitCooldown(model)) {
                 continue;
             }
             attempts.add(model);
@@ -36,11 +40,13 @@ public class ModelSwitchOrchestrator {
             while (true) {
                 try {
                     ChatResponse response = providerAdapter.chat(model, request);
+                    modelRegistry.clearRateLimit(model.getId());
                     if (!Boolean.TRUE.equals(response.getXRelay().getSwitched())) {
                         response.getXRelay().setSwitched(attempts.size() > 1);
                     }
                     if (attempts.size() > 1) {
                         metrics.recordSwitch(attempts.get(0).getId(), model.getId());
+                        switchMetrics.recordSwitchReason("upstream_failure");
                         switchRecorder.record(sessionId, attempts.get(0).getId(), model.getId(), "upstream_failure");
                     }
                     return response;
@@ -48,8 +54,11 @@ public class ModelSwitchOrchestrator {
                     if (isNonRetryable(exception)) {
                         throw exception;
                     }
-                    if (isRateLimited(exception) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+                    if (isRateLimited(exception) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES && rateLimitRetries == 0) {
                         rateLimitRetries++;
+                        markRateLimited(model, exception);
+                        switchMetrics.recordRateLimitCooldown(model.getId());
+                        switchMetrics.recordUpstreamBackoff(model.getId());
                         backoff(exception);
                         continue;
                     }
@@ -58,7 +67,18 @@ public class ModelSwitchOrchestrator {
                 }
             }
         }
-        throw ApiException.unavailable("全部候选免费模型均不可用，请稍后重试");
+        throw ApiException.unavailable("鍏ㄩ儴鍊欓€夊賖璐规ā鍨嬩簲涓嶅彲鐢?");
+    }
+
+    private boolean inRateLimitCooldown(ModelInfo model) {
+        LocalDateTime rateLimitedUntil = model.getRateLimitedUntil();
+        return rateLimitedUntil != null && rateLimitedUntil.isAfter(LocalDateTime.now());
+    }
+
+    private void markRateLimited(ModelInfo model, ApiException exception) {
+        LocalDateTime rateLimitedUntil = LocalDateTime.now().plusNanos(Math.max(exception.getRetryAfterMillis(),
+                RATE_LIMIT_BACKOFF_MILLIS) * 1_000_000L);
+        modelRegistry.updateRateLimit(model.getId(), rateLimitedUntil);
     }
 
     private boolean isRateLimited(ApiException exception) {
