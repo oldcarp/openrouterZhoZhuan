@@ -14,6 +14,7 @@ public class RelayProperties {
     private final Persistence persistence = new Persistence();
     private final UpstreamConcurrency upstreamConcurrency = new UpstreamConcurrency();
     private final Stream stream = new Stream();
+    private final Context context = new Context();
 
     @Getter
     @Setter
@@ -54,8 +55,16 @@ public class RelayProperties {
 
     @Getter
     @Setter
+    public static class Context {
+        private int recentMessages = 10;
+    }
+
+    @Getter
+    @Setter
     public static class Session {
         private int maxMessages = 40;
         private int retentionDays = 30;
+        private int archiveAfterDays = 7;
+        private int archiveBatchSize = 200;
     }
 }

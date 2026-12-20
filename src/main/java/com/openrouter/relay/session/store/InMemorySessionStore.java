@@ -25,6 +25,7 @@ public class InMemorySessionStore implements SessionStore {
                 .userId(userId)
                 .apiKeyId(apiKeyId)
                 .currentModel("")
+                .status("active")
                 .messages(new ArrayList<>())
                 .messageCount(0)
                 .createdAt(LocalDateTime.now())
@@ -43,6 +44,7 @@ public class InMemorySessionStore implements SessionStore {
             session.setMessages(messages);
             session.setMessageCount(messages.size());
             session.setCurrentModel(modelId);
+            session.setStatus("active");
             session.setUpdatedAt(LocalDateTime.now());
         }
         sessions.put(sessionId, session);
@@ -60,6 +62,7 @@ public class InMemorySessionStore implements SessionStore {
         return session;
     }
 
+    @Override
     public List<Session> list(String userId) {
         return sessions.values().stream()
                 .filter(session -> session.getUserId().equals(userId))

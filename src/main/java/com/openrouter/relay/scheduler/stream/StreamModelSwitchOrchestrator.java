@@ -8,6 +8,7 @@ import com.openrouter.relay.adapter.stream.StreamChunk;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ChatRequest;
+import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
@@ -37,6 +38,9 @@ public class StreamModelSwitchOrchestrator {
     private final RelayMetrics metrics;
     private final SwitchRecorder switchRecorder;
     private final ObjectMapper objectMapper;
+    private final ContextTrimmer contextTrimmer;
+    private final int maxMessages;
+    private final int recentMessages;
     private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "relay-stream-switch");
         thread.setDaemon(true);
@@ -48,11 +52,25 @@ public class StreamModelSwitchOrchestrator {
                                           RelayMetrics metrics,
                                           SwitchRecorder switchRecorder,
                                           ObjectMapper objectMapper) {
+        this(providerAdapter, modelRegistry, metrics, switchRecorder, objectMapper, null, 0, 0);
+    }
+
+    public StreamModelSwitchOrchestrator(ProviderAdapter providerAdapter,
+                                          ModelRegistry modelRegistry,
+                                          RelayMetrics metrics,
+                                          SwitchRecorder switchRecorder,
+                                          ObjectMapper objectMapper,
+                                          ContextTrimmer contextTrimmer,
+                                          int maxMessages,
+                                          int recentMessages) {
         this.providerAdapter = providerAdapter;
         this.modelRegistry = modelRegistry;
         this.metrics = metrics;
         this.switchRecorder = switchRecorder;
         this.objectMapper = objectMapper;
+        this.contextTrimmer = contextTrimmer;
+        this.maxMessages = maxMessages;
+        this.recentMessages = recentMessages;
     }
 
     public SseEmitter execute(ChatRequest request, List<ModelInfo> candidates,
@@ -86,12 +104,13 @@ public class StreamModelSwitchOrchestrator {
                 continue;
             }
             attempts.add(model);
+            ChatRequest attemptRequest = requestForModel(request, model);
             int rateLimitRetries = 0;
             while (true) {
                 try {
                     boolean switched = attempts.size() > 1;
                     listener.configure(sessionId, modelPool, model.getId(), switched, translated);
-                    providerAdapter.stream(model, request, listener);
+                    providerAdapter.stream(model, attemptRequest, listener);
                     if (!listener.started()) {
                         throw ApiException.upstream("上游未返回有效流式数据");
                     }
@@ -133,6 +152,26 @@ public class StreamModelSwitchOrchestrator {
         }
         finishWithError(emitter, lastError == null
                 ? ApiException.unavailable("全部流式备选模型不可用") : lastError, relayListener);
+    }
+
+    private ChatRequest requestForModel(ChatRequest request, ModelInfo model) {
+        if (contextTrimmer == null) {
+            return request;
+        }
+        return ChatRequest.builder()
+                .model(request.getModel())
+                .messages(contextTrimmer.trim(request.getMessages(), model.getContextLength(),
+                        maxMessages, recentMessages))
+                .sessionId(request.getSessionId())
+                .modality(request.getModality())
+                .maxTokens(request.getMaxTokens())
+                .priority(request.getPriority())
+                .weight(request.getWeight())
+                .temperature(request.getTemperature())
+                .tools(request.getTools())
+                .stream(request.getStream())
+                .metadata(request.getMetadata())
+                .build();
     }
 
     private void recordSwitch(ModelInfo from, ModelInfo to, String sessionId) {
@@ -209,6 +248,7 @@ public class StreamModelSwitchOrchestrator {
         private final RelayStreamListener relayListener;
         private final AtomicBoolean started = new AtomicBoolean();
         private final AtomicBoolean emitterDone = new AtomicBoolean();
+        private final AtomicBoolean finishNotified = new AtomicBoolean();
         private final StringBuilder answer = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
         private String sessionId;
@@ -281,8 +321,10 @@ public class StreamModelSwitchOrchestrator {
             }
             try {
                 emitter.send(SseEmitter.event().data("[DONE]", MediaType.TEXT_PLAIN));
+                notifyFinish();
                 emitter.complete();
             } catch (Exception exception) {
+                notifyFinish();
                 try {
                     emitter.completeWithError(exception);
                 } catch (Exception ignored) {
@@ -304,11 +346,14 @@ public class StreamModelSwitchOrchestrator {
                     detail.put("message", error.getMessage() == null ? "上游流式读取失败" : error.getMessage());
                     detail.put("type", "upstream_error");
                     emitter.send(SseEmitter.event().data(root.toString(), MediaType.APPLICATION_JSON));
+                    notifyFinish();
                     emitter.complete();
                 } else {
+                    notifyFinish();
                     emitter.completeWithError(error);
                 }
             } catch (Exception sendError) {
+                notifyFinish();
                 try {
                     emitter.completeWithError(error);
                 } catch (Exception ignored) {
@@ -382,7 +427,11 @@ public class StreamModelSwitchOrchestrator {
         }
 
         private void notifyFinish() {
-            if (relayListener == null) {
+            if (relayListener == null || !finishNotified.compareAndSet(false, true)) {
+                return;
+            }
+            if (!started.get()) {
+                relayListener.closeUpstreamSlot();
                 return;
             }
             String content = answer.length() > 0 ? answer.toString() : reasoning.toString();

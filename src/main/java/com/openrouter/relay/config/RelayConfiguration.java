@@ -9,6 +9,8 @@ import com.openrouter.relay.auth.UserRepository;
 import com.openrouter.relay.auth.filter.ApiKeyInterceptor;
 import com.openrouter.relay.api.interceptor.RateLimitInterceptor;
 import com.openrouter.relay.metrics.RelayMetrics;
+import com.openrouter.relay.model.ArchivedSessionRepository;
+import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.ModelRegistry;
 import com.openrouter.relay.model.ModelRepository;
 import com.openrouter.relay.model.SessionRepository;
@@ -107,8 +109,10 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public SessionStore sessionStore(SessionRepository sessionRepository) {
-        return new SqliteSessionStore(sessionRepository, relayObjectMapper(), properties.getSession().getRetentionDays());
+    public SessionStore sessionStore(SessionRepository sessionRepository,
+                                     ArchivedSessionRepository archivedSessionRepository) {
+        return new SqliteSessionStore(sessionRepository, archivedSessionRepository,
+                relayObjectMapper(), properties.getSession().getRetentionDays());
     }
 
     @Bean
@@ -141,7 +145,8 @@ public class RelayConfiguration implements WebMvcConfigurer {
                                                             ModelRegistry modelRegistry,
                                                             RelayMetrics metrics,
                                                             SwitchRecorder switchRecorder) {
-        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder, metrics);
+        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder, metrics,
+                new ContextTrimmer(), properties.getSession().getMaxMessages(), properties.getContext().getRecentMessages());
     }
 
     @Bean
@@ -151,7 +156,8 @@ public class RelayConfiguration implements WebMvcConfigurer {
                                                                         SwitchRecorder switchRecorder,
                                                                         ObjectMapper objectMapper) {
         return new StreamModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics,
-                switchRecorder, objectMapper);
+                switchRecorder, objectMapper, new ContextTrimmer(),
+                properties.getSession().getMaxMessages(), properties.getContext().getRecentMessages());
     }
 
     @Bean

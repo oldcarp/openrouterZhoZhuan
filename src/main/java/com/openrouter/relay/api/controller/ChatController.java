@@ -13,9 +13,8 @@ import com.openrouter.relay.model.ModalityDetector;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
 import com.openrouter.relay.model.ModelTier;
-import com.openrouter.relay.model.Session;
-import com.openrouter.relay.model.VisionTranslator;
 import com.openrouter.relay.model.UserEntity;
+import com.openrouter.relay.model.VisionTranslator;
 import com.openrouter.relay.quota.QuotaLedger;
 import com.openrouter.relay.router.ModelRouter;
 import com.openrouter.relay.scheduler.ModelScheduler;
@@ -23,6 +22,8 @@ import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator.UpstreamEventListener;
+import com.openrouter.relay.session.SessionConversationManager;
+import com.openrouter.relay.session.SessionConversationManager.SessionTurn;
 import com.openrouter.relay.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -35,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,7 +50,7 @@ public class ChatController {
     private final ModelScheduler modelScheduler;
     private final ModelRegistry modelRegistry;
     private final ProviderAdapter providerAdapter;
-    private final SessionStore sessionStore;
+    private final SessionConversationManager sessionConversationManager;
     private final QuotaLedger quotaLedger;
     private final RelayMetrics metrics;
     private final ModelSwitchOrchestrator switchOrchestrator;
@@ -80,7 +82,7 @@ public class ChatController {
         this.modelScheduler = modelScheduler;
         this.modelRegistry = modelRegistry;
         this.providerAdapter = providerAdapter;
-        this.sessionStore = sessionStore;
+        this.sessionConversationManager = new SessionConversationManager(sessionStore);
         this.quotaLedger = quotaLedger;
         this.metrics = metrics;
         this.switchOrchestrator = switchOrchestrator;
@@ -88,8 +90,8 @@ public class ChatController {
         this.upstreamRequestGate = upstreamRequestGate;
     }
 
-    private StreamModelSwitchOrchestrator.UpstreamEventListener upstreamEventListener(SseEmitter emitter,
-                                                                                        StreamModelSwitchOrchestrator.RelayStreamListener relayListener) {
+    private UpstreamEventListener upstreamEventListener(SseEmitter emitter,
+                                                         RelayStreamListener relayListener) {
         return streamSwitchOrchestrator.new UpstreamEventListener(emitter, relayListener);
     }
 
@@ -101,75 +103,74 @@ public class ChatController {
         if (request.getMessages() == null || request.getMessages().isEmpty()) {
             throw ApiException.badRequest("messages 不能为空");
         }
+        SessionTurn turn = sessionConversationManager.begin(request, user.getId(), apiKey.getId());
         if (Boolean.TRUE.equals(request.getStream())) {
             httpResponse.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
             httpResponse.setCharacterEncoding("UTF-8");
-            return handleStream(request, apiKey, user);
+            try {
+                return handleStream(request, apiKey, user, turn);
+            } catch (RuntimeException exception) {
+                turn.close();
+                throw exception;
+            }
         }
-        return handleNonStream(request, apiKey, user);
+        try {
+            return handleNonStream(request, apiKey, user, turn);
+        } finally {
+            turn.close();
+        }
     }
 
-    private ChatResponse handleNonStream(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
+    private ChatResponse handleNonStream(ChatRequest request, ApiKeyEntity apiKey,
+                                         UserEntity user, SessionTurn turn) {
         String requested = request.getModel();
         if (requested != null && !requested.isBlank() && !"auto".equalsIgnoreCase(requested)) {
-            String sessionId = resolveSessionId(request, user, apiKey);
-            request.setSessionId(sessionId);
             ModelInfo routed = modelRouter.route(request);
+            trimForModel(request, routed.getContextLength());
             ChatResponse response;
             AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
             try {
                 response = providerAdapter.chat(routed, request);
-                response.getXRelay().setSessionId(sessionId);
+                response.getXRelay().setSessionId(turn.sessionId());
                 response.getXRelay().setModelPool(routed.getModality());
                 response.getXRelay().setSwitched(false);
-                recordUsage(apiKey, requested, response);
-                return response;
             } finally {
                 closeSlot(upstreamSlot);
             }
+            completeTurn(turn, response);
+            recordUsage(apiKey, actualModelId(response), response);
+            return response;
         }
 
         String modality = modalityDetector.detect(request.getMessages(), request.getModality());
         request.setModality(modality);
+        ChatResponse response;
         if ("vision".equals(modality) && !hasHighTierVisionModel()
                 && VisionTranslator.needsTranslation(request.getMessages())) {
-            return handleVisionTranslatedRequest(request, apiKey, user);
+            response = handleVisionTranslatedRequest(request, apiKey, user);
+        } else {
+            response = executeNonStreamWithFallback(request, apiKey, user, modality, false);
         }
-
-        ChatResponse response = executeNonStreamWithFallback(request, apiKey, user, modality, false);
-        response.getXRelay().setSessionId(request.getSessionId());
+        response.getXRelay().setSessionId(turn.sessionId());
         response.getXRelay().setModelPool(modality);
-        recordUsage(apiKey, response.getModel(), response);
+        completeTurn(turn, response);
+        recordUsage(apiKey, actualModelId(response), response);
         return response;
     }
 
     private ChatResponse executeNonStreamWithFallback(ChatRequest request, ApiKeyEntity apiKey, UserEntity user,
                                                       String modality, boolean translated) {
-        Long context = modelRegistry.listByPool(modality).stream()
-                .map(ModelInfo::getContextLength)
-                .filter(Objects::nonNull)
-                .max(Long::compare)
-                .orElse(null);
-        List<Message> trimmed = contextTrimmer.trim(request.getMessages(), context, sessionMaxMessages, recentMessages);
-        request.setMessages(trimmed);
-
-        int tokenEstimate = estimateTokens(trimmed);
+        List<Message> preview = contextTrimmer.trim(request.getMessages(), maxPoolContext(modality),
+                sessionMaxMessages, recentMessages);
+        int tokenEstimate = estimateTokens(preview);
         ModelInfo model = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate,
                 parsePriority(request.getPriority()), parseWeight(request.getWeight()));
-        List<ModelInfo> candidates = modelRegistry.listByPool(modality).stream()
-                .filter(ModelInfo::isEnabled)
-                .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
-                .toList();
-        String sessionId = resolveSessionId(request, user, apiKey);
-        request.setSessionId(sessionId);
-        if (!trimmed.isEmpty()) {
-            sessionStore.append(sessionId, trimmed.get(trimmed.size() - 1), model.getId());
-        }
+        List<ModelInfo> candidates = orderedCandidates(modality, model);
 
         ChatResponse response;
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
         try {
-            response = switchOrchestrator.execute(request, candidates, sessionId);
+            response = switchOrchestrator.execute(request, candidates, request.getSessionId());
         } finally {
             closeSlot(upstreamSlot);
         }
@@ -179,44 +180,33 @@ public class ChatController {
         return response;
     }
 
-    private SseEmitter handleStream(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
+    private SseEmitter handleStream(ChatRequest request, ApiKeyEntity apiKey,
+                                    UserEntity user, SessionTurn turn) {
         if (request.getModel() != null && !request.getModel().isBlank()
                 && !"auto".equalsIgnoreCase(request.getModel())) {
-            return handleRequestedModelStream(request, apiKey, user);
+            return handleRequestedModelStream(request, apiKey, user, turn);
         }
 
         String modality = modalityDetector.detect(request.getMessages(), request.getModality());
         request.setModality(modality);
         if ("vision".equals(modality) && !hasHighTierVisionModel()
                 && VisionTranslator.needsTranslation(request.getMessages())) {
-            return handleVisionStream(request, apiKey, user);
+            return handleVisionStream(request, apiKey, user, turn);
         }
 
-        Long context = modelRegistry.listByPool(modality).stream()
-                .map(ModelInfo::getContextLength)
-                .filter(Objects::nonNull)
-                .max(Long::compare)
-                .orElse(null);
-        List<Message> trimmed = contextTrimmer.trim(request.getMessages(), context, sessionMaxMessages, recentMessages);
-        request.setMessages(trimmed);
-
-        int tokenEstimate = estimateTokens(trimmed);
+        List<Message> preview = contextTrimmer.trim(request.getMessages(), maxPoolContext(modality),
+                sessionMaxMessages, recentMessages);
+        int tokenEstimate = estimateTokens(preview);
         ModelInfo scheduled = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate,
                 parsePriority(request.getPriority()), parseWeight(request.getWeight()));
-        List<ModelInfo> candidates = modelRegistry.listByPool(modality).stream()
-                .filter(ModelInfo::isEnabled)
-                .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
-                .toList();
-        String sessionId = resolveSessionId(request, user, apiKey);
-        request.setSessionId(sessionId);
-        if (!trimmed.isEmpty() && scheduled != null) {
-            sessionStore.append(sessionId, trimmed.get(trimmed.size() - 1), scheduled.getId());
-        }
+        List<ModelInfo> candidates = orderedCandidates(modality, scheduled);
+
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, sessionId, upstreamSlot);
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
         SseEmitter emitter;
         try {
-            emitter = streamSwitchOrchestrator.execute(request, candidates, sessionId, modality, false,
+            turn.persistUserMessages(scheduled.getId());
+            emitter = streamSwitchOrchestrator.execute(request, candidates, turn.sessionId(), modality, false,
                     streamTimeoutMillis, listener);
         } catch (RuntimeException exception) {
             listener.closeUpstreamSlot();
@@ -227,17 +217,18 @@ public class ChatController {
         return emitter;
     }
 
-    private SseEmitter handleRequestedModelStream(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
-        String requested = request.getModel();
-        String sessionId = resolveSessionId(request, user, apiKey);
-        request.setSessionId(sessionId);
+    private SseEmitter handleRequestedModelStream(ChatRequest request, ApiKeyEntity apiKey,
+                                                   UserEntity user, SessionTurn turn) {
         ModelInfo routed = modelRouter.route(request);
+        trimForModel(request, routed.getContextLength());
+
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, sessionId, upstreamSlot);
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
         SseEmitter emitter = new SseEmitter(streamTimeoutMillis);
         UpstreamEventListener upstreamListener = upstreamEventListener(emitter, listener);
-        upstreamListener.configure(sessionId, routed.getModality(), routed.getId(), false, false);
+        upstreamListener.configure(turn.sessionId(), routed.getModality(), routed.getId(), false, false);
         try {
+            turn.persistUserMessages(routed.getId());
             providerAdapter.stream(routed, request, upstreamListener);
         } catch (Exception exception) {
             listener.closeUpstreamSlot();
@@ -246,52 +237,34 @@ public class ChatController {
                     ? apiException
                     : ApiException.upstream("上游流式请求失败");
         }
-        if (request.getMessages() != null && !request.getMessages().isEmpty()) {
-            sessionStore.append(sessionId, request.getMessages().get(request.getMessages().size() - 1), routed.getId());
-        }
         RelayStream stream = new RelayStream(emitter, listener);
         stream.attach();
         return emitter;
     }
 
-    private SseEmitter handleVisionStream(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
+    private SseEmitter handleVisionStream(ChatRequest request, ApiKeyEntity apiKey,
+                                          UserEntity user, SessionTurn turn) {
         log.info("vision-translate stream path, messages={}", request.getMessages().size());
         List<ModelInfo> visionCandidates = chooseVisionTranslatorCandidates(apiKey.getId(), request.getMessages());
-        ChatResponse translated = null;
-        ApiException lastError = null;
-        for (ModelInfo visionModel : visionCandidates) {
-            try {
-                translated = providerAdapter.chat(visionModel, request);
-                break;
-            } catch (ApiException exception) {
-                if (isNonRetryableVisionError(exception)) {
-                    throw exception;
-                }
-                lastError = exception;
-                modelRegistry.updateHealth(visionModel.getId(), 0.0D);
-            }
-        }
-        if (translated == null) {
-            throw lastError == null ? ApiException.unavailable("无可用低档视觉翻译模型") : lastError;
-        }
-
+        ChatResponse translated = translateVision(request, visionCandidates);
         String description = extractContent(translated);
         recordUsage(apiKey, translated.getModel(), translated);
         request.setMessages(VisionTranslator.translateImages(request.getMessages(), description));
         request.setModality("text");
         request.setModel("auto");
 
-        String sessionId = resolveSessionId(request, user, apiKey);
-        request.setSessionId(sessionId);
-        AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
         List<ModelInfo> highCandidates = modelRegistry.listByPool("text").stream()
                 .filter(ModelInfo::isEnabled)
                 .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
                 .toList();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, sessionId, upstreamSlot);
+        String initialModel = highCandidates.isEmpty() ? "" : highCandidates.get(0).getId();
+
+        AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
         SseEmitter emitter;
         try {
-            emitter = streamSwitchOrchestrator.execute(request, highCandidates, sessionId, "text", true,
+            turn.persistUserMessages(initialModel);
+            emitter = streamSwitchOrchestrator.execute(request, highCandidates, turn.sessionId(), "text", true,
                     streamTimeoutMillis, listener);
         } catch (RuntimeException exception) {
             listener.closeUpstreamSlot();
@@ -305,6 +278,21 @@ public class ChatController {
     private ChatResponse handleVisionTranslatedRequest(ChatRequest request, ApiKeyEntity apiKey, UserEntity user) {
         log.info("vision-translate path, messages={}", request.getMessages().size());
         List<ModelInfo> visionCandidates = chooseVisionTranslatorCandidates(apiKey.getId(), request.getMessages());
+        ChatResponse translated = translateVision(request, visionCandidates);
+        String description = extractContent(translated);
+        recordUsage(apiKey, translated.getModel(), translated);
+        request.setMessages(VisionTranslator.translateImages(request.getMessages(), description));
+        request.setModality("text");
+        request.setModel("auto");
+
+        ChatResponse response = executeNonStreamWithFallback(request, apiKey, user, "text", true);
+        response.getXRelay().setModelPool("text");
+        response.getXRelay().setSwitched(true);
+        response.getXRelay().setTranslated(true);
+        return response;
+    }
+
+    private ChatResponse translateVision(ChatRequest request, List<ModelInfo> visionCandidates) {
         ChatResponse translated = null;
         ApiException lastError = null;
         for (ModelInfo visionModel : visionCandidates) {
@@ -322,18 +310,20 @@ public class ChatController {
         if (translated == null) {
             throw lastError == null ? ApiException.unavailable("无可用低档视觉翻译模型") : lastError;
         }
+        return translated;
+    }
 
-        String description = extractContent(translated);
-        recordUsage(apiKey, translated.getModel(), translated);
-        request.setMessages(VisionTranslator.translateImages(request.getMessages(), description));
-        request.setModality("text");
-        request.setModel("auto");
-
-        ChatResponse response = executeNonStreamWithFallback(request, apiKey, user, "text", true);
-        response.getXRelay().setModelPool("text");
-        response.getXRelay().setSwitched(true);
-        response.getXRelay().setTranslated(true);
-        return response;
+    private List<ModelInfo> orderedCandidates(String modality, ModelInfo preferred) {
+        List<ModelInfo> candidates = new ArrayList<>();
+        if (preferred != null && preferred.isEnabled()) {
+            candidates.add(preferred);
+        }
+        modelRegistry.listByPool(modality).stream()
+                .filter(ModelInfo::isEnabled)
+                .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
+                .filter(item -> preferred == null || !Objects.equals(item.getId(), preferred.getId()))
+                .forEach(candidates::add);
+        return candidates;
     }
 
     private List<ModelInfo> chooseVisionTranslatorCandidates(String apiKeyId, List<Message> messages) {
@@ -370,6 +360,44 @@ public class ChatController {
         return "[图像内容描述缺失]";
     }
 
+    private void completeTurn(SessionTurn turn, ChatResponse response) {
+        turn.complete(actualModelId(response), assistantMessage(response));
+    }
+
+    private String actualModelId(ChatResponse response) {
+        if (response.getXRelay() != null && response.getXRelay().getModelUsed() != null
+                && !response.getXRelay().getModelUsed().isBlank()) {
+            return response.getXRelay().getModelUsed();
+        }
+        return response.getModel();
+    }
+
+    private Message assistantMessage(ChatResponse response) {
+        if (response.getChoices() != null && !response.getChoices().isEmpty()
+                && response.getChoices().get(0).getMessage() != null) {
+            Message source = response.getChoices().get(0).getMessage();
+            Message.MessageBuilder builder = Message.builder()
+                    .role(source.getRole() == null || source.getRole().isBlank() ? "assistant" : source.getRole())
+                    .content(source.getContent())
+                    .name(source.getName())
+                    .toolCallId(source.getToolCallId());
+            if (source.getContentParts() != null) {
+                builder.contentParts(new ArrayList<>(source.getContentParts()));
+            }
+            if (source.getToolCalls() != null) {
+                builder.toolCalls(new ArrayList<>(source.getToolCalls()));
+            }
+            Message message = builder.build();
+            if (message.getContent() == null
+                    && (message.getContentParts() == null || message.getContentParts().isEmpty())
+                    && (message.getToolCalls() == null || message.getToolCalls().isEmpty())) {
+                message.setContent("[无正文]");
+            }
+            return message;
+        }
+        return Message.builder().role("assistant").content("[无正文]").build();
+    }
+
     private void recordUsage(ApiKeyEntity apiKey, String modelId, ChatResponse response) {
         if (response.getUsage() != null) {
             quotaLedger.record(apiKey.getId(), modelId, response.getUsage().getTotalTokens());
@@ -377,6 +405,19 @@ public class ChatController {
             response.getXRelay().setQuotaLimit(quotaLedger.limit(apiKey.getId(), modelId));
         }
         metrics.recordChat(response.getModel(), true);
+    }
+
+    private void trimForModel(ChatRequest request, Long contextLength) {
+        request.setMessages(contextTrimmer.trim(request.getMessages(), contextLength,
+                sessionMaxMessages, recentMessages));
+    }
+
+    private Long maxPoolContext(String modality) {
+        return modelRegistry.listByPool(modality).stream()
+                .map(ModelInfo::getContextLength)
+                .filter(Objects::nonNull)
+                .max(Long::compare)
+                .orElse(null);
     }
 
     private int parsePriority(Integer priority) {
@@ -391,23 +432,6 @@ public class ChatController {
         return messages.stream()
                 .mapToInt(message -> (message.getContent() == null ? 0 : message.getContent().length()) / 4 + 8)
                 .sum();
-    }
-
-    private String resolveSessionId(ChatRequest request, UserEntity user, ApiKeyEntity apiKey) {
-        if (request.getSessionId() != null && !request.getSessionId().isBlank()) {
-            String existing = sessionStore.find(request.getSessionId())
-                    .filter(session -> session.getUserId().equals(user.getId()))
-                    .map(Session::getId)
-                    .orElse(null);
-            if (existing != null) {
-                return existing;
-            }
-            Session created = sessionStore.create(user.getId(), apiKey.getId());
-            created.setId(request.getSessionId());
-            sessionStore.save(created);
-            return request.getSessionId();
-        }
-        return sessionStore.create(user.getId(), apiKey.getId()).getId();
     }
 
     private ApiKeyEntity authenticatedApiKey(HttpServletRequest request) {
@@ -463,13 +487,13 @@ public class ChatController {
 
     private final class RelayStreamListener implements StreamModelSwitchOrchestrator.RelayStreamListener {
         private final ApiKeyEntity apiKey;
-        private final String sessionId;
+        private final SessionTurn turn;
         private final AutoCloseable upstreamSlot;
         private final AtomicBoolean closed = new AtomicBoolean();
 
-        private RelayStreamListener(ApiKeyEntity apiKey, String sessionId, AutoCloseable upstreamSlot) {
+        private RelayStreamListener(ApiKeyEntity apiKey, SessionTurn turn, AutoCloseable upstreamSlot) {
             this.apiKey = apiKey;
-            this.sessionId = sessionId;
+            this.turn = turn;
             this.upstreamSlot = upstreamSlot;
         }
 
@@ -491,16 +515,13 @@ public class ChatController {
                     return;
                 }
                 metrics.recordChat(modelId, true);
-                String targetSessionId = sessionId != null ? sessionId : this.sessionId;
-                if (targetSessionId != null && sessionStore.find(targetSessionId).isPresent()) {
-                    String assistantContent = content != null && !content.isBlank()
-                            ? content
-                            : (usage != null ? "[流式完成]" : "[流式无内容]");
-                    sessionStore.append(targetSessionId, Message.builder()
-                            .role("assistant")
-                            .content(assistantContent)
-                            .build(), modelId);
-                }
+                String assistantContent = content != null && !content.isBlank()
+                        ? content
+                        : (usage != null ? "[流式完成]" : "[流式无内容]");
+                turn.complete(modelId, Message.builder()
+                        .role("assistant")
+                        .content(assistantContent)
+                        .build());
             } finally {
                 closeUpstreamSlot();
             }
@@ -511,6 +532,7 @@ public class ChatController {
             if (closed.compareAndSet(false, true) && upstreamSlot != null) {
                 closeSlot(upstreamSlot);
             }
+            turn.close();
         }
     }
 }

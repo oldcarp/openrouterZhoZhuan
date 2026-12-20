@@ -47,10 +47,11 @@ public class SessionController {
         return SessionResponse.builder()
                 .id(session.getId())
                 .currentModel(session.getCurrentModel())
-                .status("active")
+                .status(session.getStatus() == null ? "active" : session.getStatus())
                 .messages(session.getMessages())
                 .messageCount(session.getMessageCount())
                 .updatedAt(session.getUpdatedAt())
+                .expiresAt(session.getExpiresAt())
                 .build();
     }
 

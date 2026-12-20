@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ChatRequest;
+import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.Message;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
@@ -12,6 +13,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -37,6 +39,28 @@ class StreamModelSwitchOrchestratorTest {
         adapter.firstDeltaCall = 1;
         orchestrator(adapter).execute(request(), List.of(model("a"), model("b")), "s-1", "text", false, 0L, null);
         awaitCalls(adapter, 1);
+    }
+
+    @Test
+    void trimsMessagesAgainstEachAttemptedModelContext() {
+        RecordingAdapter adapter = new RecordingAdapter();
+        StreamModelSwitchOrchestrator orchestrator = new StreamModelSwitchOrchestrator(
+                adapter, new ModelRegistry(null), new RelayMetrics(new SimpleMeterRegistry()),
+                new SwitchRecorder(null), new ObjectMapper(), new ContextTrimmer(), 2, 10);
+        ModelInfo model = ModelInfo.builder().id("a").modality("text").enabled(true)
+                .healthScore(100D).contextLength(512L).build();
+        ChatRequest request = ChatRequest.builder().stream(true).messages(List.of(
+                Message.builder().role("user").content("one").build(),
+                Message.builder().role("assistant").content("two").build(),
+                Message.builder().role("user").content("three").build(),
+                Message.builder().role("user").content("four").build())).build();
+
+        orchestrator.execute(request, List.of(model), "s-1", "text", false, 0L, null);
+        awaitCalls(adapter, 1);
+
+        assertEquals(2, adapter.requests.get(0).size());
+        assertEquals("three", adapter.requests.get(0).get(0).getContent());
+        assertEquals("four", adapter.requests.get(0).get(1).getContent());
     }
 
     @Test
@@ -88,6 +112,7 @@ class StreamModelSwitchOrchestratorTest {
 
     private static final class RecordingAdapter implements ProviderAdapter {
         private final AtomicInteger streamCalls = new AtomicInteger();
+        private final List<List<Message>> requests = new ArrayList<>();
         private int firstDeltaCall;
 
         @Override
@@ -99,6 +124,7 @@ class StreamModelSwitchOrchestratorTest {
         public SseEmitter stream(ModelInfo model, ChatRequest request,
                                  StreamModelSwitchOrchestrator.UpstreamEventListener listener) {
             streamCalls.incrementAndGet();
+            requests.add(new ArrayList<>(request.getMessages()));
             if (firstDeltaCall > 0 && streamCalls.get() == firstDeltaCall) {
                 try {
                     listener.onRawData("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}");
