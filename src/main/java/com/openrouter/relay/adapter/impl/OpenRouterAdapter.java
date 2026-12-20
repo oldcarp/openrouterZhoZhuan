@@ -18,24 +18,38 @@ import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ToolCall;
 import com.openrouter.relay.model.Usage;
 import com.openrouter.relay.model.XRelay;
+import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import jakarta.annotation.PreDestroy;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okio.BufferedSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class OpenRouterAdapter implements ProviderAdapter {
 
+    private static final Logger log = LoggerFactory.getLogger(OpenRouterAdapter.class);
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
 
     private final OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final RelayProperties.Upstream upstream;
     private final UpstreamErrorClassifier errorClassifier = new UpstreamErrorClassifier();
+    private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "relay-upstream-stream");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public OpenRouterAdapter(OkHttpClient httpClient, ObjectMapper objectMapper, RelayProperties.Upstream upstream) {
         this.httpClient = httpClient;
@@ -45,26 +59,12 @@ public class OpenRouterAdapter implements ProviderAdapter {
 
     @Override
     public ChatResponse chat(ModelInfo model, ChatRequest request) {
-        ObjectNode body = objectMapper.createObjectNode();
-        body.put("model", model.getId());
-        body.set("messages", serializeMessages(request.getMessages()));
-        if (request.getMaxTokens() != null) {
-            body.put("max_tokens", request.getMaxTokens());
-        }
-        if (request.getTemperature() != null) {
-            body.put("temperature", request.getTemperature());
-        }
-        if (request.getTools() != null && !request.getTools().isEmpty()) {
-            body.set("tools", objectMapper.valueToTree(request.getTools()));
-        }
-        body.put("stream", Boolean.TRUE.equals(request.getStream()));
-
+        ObjectNode body = createChatBody(model, request);
+        body.put("stream", false);
         try (Response response = httpClient.newCall(buildChatRequest(body).build()).execute()) {
             String responseBody = response.body() == null ? "" : response.body().string();
             if (!response.isSuccessful()) {
-                UpstreamError error = errorClassifier.classify(response.code(), responseBody);
-                error.setRetryAfterMillis(parseRetryAfter(response.header("Retry-After")));
-                throw errorClassifier.toApiException(error);
+                throw toApiException(response, responseBody);
             }
             JsonNode root = objectMapper.readTree(responseBody);
             ChatResponse.ChatResponseBuilder builder = ChatResponse.builder()
@@ -87,7 +87,6 @@ public class OpenRouterAdapter implements ProviderAdapter {
                         .finishReason("stop")
                         .build()));
             }
-
             builder.xRelay(XRelay.builder()
                     .sessionId(request.getSessionId())
                     .modelPool(model.getModality())
@@ -102,6 +101,97 @@ public class OpenRouterAdapter implements ProviderAdapter {
     }
 
     @Override
+    public SseEmitter stream(ModelInfo model, ChatRequest request,
+                             StreamModelSwitchOrchestrator.UpstreamEventListener listener) throws IOException {
+        ObjectNode body = createChatBody(model, request);
+        body.put("stream", true);
+        Response response = null;
+        try {
+            response = httpClient.newCall(buildChatRequest(body).build()).execute();
+            if (!response.isSuccessful()) {
+                String upstreamBody = response.body() == null ? "" : response.body().string();
+                log.warn("upstream stream rejected, status={}, body={}", response.code(), upstreamBody);
+                throw toApiException(response, upstreamBody);
+            }
+            if (response.body() == null) {
+                throw ApiException.upstream("上游未返回流式响应体");
+            }
+            BufferedSource source = response.body().source();
+            String firstData = readFirstData(source);
+            if (firstData == null) {
+                throw ApiException.upstream("上游未返回有效流式数据");
+            }
+            listener.onRawData(firstData);
+            Response ongoing = response;
+            response = null;
+            executor.execute(() -> pumpRemaining(source, ongoing, listener));
+            return listener.emitter();
+        } catch (ApiException exception) {
+            closeQuietly(response);
+            throw exception;
+        } catch (IOException exception) {
+            closeQuietly(response);
+            log.warn("upstream stream failed before first data", exception);
+            throw ApiException.upstream("上游流式读取失败: " + exception.getMessage());
+        }
+    }
+
+    private String readFirstData(BufferedSource source) throws IOException {
+        String line;
+        while ((line = source.readUtf8Line()) != null) {
+            if (line.isEmpty() || line.startsWith(":")) {
+                continue;
+            }
+            if (!line.startsWith("data:")) {
+                continue;
+            }
+            String data = line.substring(5).trim();
+            if (data.isEmpty()) {
+                continue;
+            }
+            if ("[DONE]".equals(data)) {
+                throw ApiException.upstream("上游未返回有效流式数据");
+            }
+            return data;
+        }
+        return null;
+    }
+
+    private void pumpRemaining(BufferedSource source, Response response,
+                               StreamModelSwitchOrchestrator.UpstreamEventListener listener) {
+        try {
+            String line;
+            while ((line = source.readUtf8Line()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                if (line.startsWith(":")) {
+                    listener.onComment(line.substring(1).trim());
+                    continue;
+                }
+                if (!line.startsWith("data:")) {
+                    continue;
+                }
+                String data = line.substring(5).trim();
+                if (data.isEmpty()) {
+                    continue;
+                }
+                if ("[DONE]".equals(data)) {
+                    listener.complete();
+                    return;
+                }
+                listener.onRawData(data);
+            }
+            listener.complete();
+        } catch (IOException exception) {
+            log.warn("upstream stream read failed, status={}", response.code(), exception);
+            listener.fail(exception);
+        } finally {
+            closeQuietly(response);
+        }
+    }
+
+    @Override
     public List<ModelInfo> listModels() {
         Request request = new Request.Builder()
                 .url(upstream.getBaseUrl() + "/models")
@@ -110,8 +200,7 @@ public class OpenRouterAdapter implements ProviderAdapter {
                 .build();
         try (Response response = httpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
-                throw errorClassifier.toApiException(errorClassifier.classify(response.code(),
-                        response.body() == null ? "" : response.body().string()));
+                throw toApiException(response, response.body() == null ? "" : response.body().string());
             }
             JsonNode root = objectMapper.readTree(response.body() == null ? "{}" : response.body().string());
             return java.util.stream.StreamSupport.stream(root.path("data").spliterator(), false)
@@ -138,6 +227,38 @@ public class OpenRouterAdapter implements ProviderAdapter {
         }
     }
 
+    private ObjectNode createChatBody(ModelInfo model, ChatRequest request) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("model", model.getId());
+        body.set("messages", serializeMessages(request.getMessages()));
+        if (request.getMaxTokens() != null) {
+            body.put("max_tokens", request.getMaxTokens());
+        }
+        if (request.getTemperature() != null) {
+            body.put("temperature", request.getTemperature());
+        }
+        if (request.getTools() != null && !request.getTools().isEmpty()) {
+            body.set("tools", objectMapper.valueToTree(request.getTools()));
+        }
+        return body;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
+    private void closeQuietly(Response response) {
+        if (response == null) {
+            return;
+        }
+        try {
+            response.close();
+        } catch (Exception ignored) {
+            // 上游响应关闭失败不影响中转结果。
+        }
+    }
+
     private Request.Builder buildChatRequest(ObjectNode body) {
         return new Request.Builder()
                 .url(upstream.getBaseUrl() + "/chat/completions")
@@ -145,6 +266,12 @@ public class OpenRouterAdapter implements ProviderAdapter {
                 .header("Authorization", "Bearer " + upstream.getApiKey())
                 .header("HTTP-Referer", "openrouter-relay")
                 .header("X-Title", "OpenRouter Relay");
+    }
+
+    private ApiException toApiException(Response response, String body) {
+        UpstreamError error = errorClassifier.classify(response.code(), body);
+        error.setRetryAfterMillis(parseRetryAfter(response.header("Retry-After")));
+        return errorClassifier.toApiException(error);
     }
 
     private Usage toUsage(JsonNode usage) {

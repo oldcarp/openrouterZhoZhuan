@@ -16,6 +16,8 @@ import com.openrouter.relay.scheduler.ModelScheduler;
 import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
+import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.InMemorySessionStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -51,7 +53,7 @@ class ChatControllerSessionTest {
                 .messages(List.of(message()))
                 .build();
 
-        ChatResponse result = controller.completions(chatRequest, httpRequest);
+        ChatResponse result = (ChatResponse) controller.completions(chatRequest, httpRequest, new org.springframework.mock.web.MockHttpServletResponse());
 
         assertThat(result.getXRelay().getSessionId()).isEqualTo("s-existing");
     }
@@ -62,8 +64,7 @@ class ChatControllerSessionTest {
         ModelSwitchOrchestrator orchestrator = mock(ModelSwitchOrchestrator.class);
         RelayMetrics metrics = new RelayMetrics(new SimpleMeterRegistry());
         UpstreamRequestGate gate = new UpstreamRequestGate(2, new SimpleMeterRegistry());
-        return new ChatController(router, scheduler, registry, providerAdapter, sessionStore,
-                new PerApiKeyQuotaLedger(), metrics, orchestrator, gate);
+        return new ChatController(router, scheduler, registry, providerAdapter, sessionStore, new PerApiKeyQuotaLedger(), metrics, orchestrator, new StreamModelSwitchOrchestrator(providerAdapter, registry, metrics, null, new ObjectMapper()), gate);
     }
 
     private com.openrouter.relay.model.Message message() {

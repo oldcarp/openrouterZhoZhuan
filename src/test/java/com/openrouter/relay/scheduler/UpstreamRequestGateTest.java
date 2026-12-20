@@ -41,4 +41,15 @@ class UpstreamRequestGateTest {
         first.close();
         executor.shutdownNow();
     }
+
+    @Test
+    void closingPermitTwiceReleasesOnlyOnce() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        UpstreamRequestGate gate = new UpstreamRequestGate(1, registry);
+        AutoCloseable permit = gate.acquire();
+        permit.close();
+        permit.close();
+
+        assertThat(registry.get("relay.upstream.queue.size").gauge().value()).isEqualTo(1.0);
+    }
 }

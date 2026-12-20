@@ -19,13 +19,13 @@ import com.openrouter.relay.refresh.ModelSnapshotRefresher;
 import com.openrouter.relay.refresh.ModelSnapshotStore;
 import com.openrouter.relay.router.ModelRouter;
 import com.openrouter.relay.router.strategy.AutoModelRouterStrategy;
-import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.scheduler.ModelScheduler;
 import com.openrouter.relay.scheduler.UpstreamRequestGate;
-import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
+import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
+import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.SqliteSessionStore;
 import okhttp3.OkHttpClient;
@@ -140,9 +140,18 @@ public class RelayConfiguration implements WebMvcConfigurer {
     public ModelSwitchOrchestrator modelSwitchOrchestrator(ProviderAdapter providerAdapter,
                                                             ModelRegistry modelRegistry,
                                                             RelayMetrics metrics,
-                                                            SwitchRecorder switchRecorder,
-                                                            RelayMetrics switchMetrics) {
-        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder, switchMetrics);
+                                                            SwitchRecorder switchRecorder) {
+        return new ModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics, switchRecorder, metrics);
+    }
+
+    @Bean
+    public StreamModelSwitchOrchestrator streamModelSwitchOrchestrator(ProviderAdapter providerAdapter,
+                                                                        ModelRegistry modelRegistry,
+                                                                        RelayMetrics metrics,
+                                                                        SwitchRecorder switchRecorder,
+                                                                        ObjectMapper objectMapper) {
+        return new StreamModelSwitchOrchestrator(providerAdapter, modelRegistry, metrics,
+                switchRecorder, objectMapper);
     }
 
     @Bean

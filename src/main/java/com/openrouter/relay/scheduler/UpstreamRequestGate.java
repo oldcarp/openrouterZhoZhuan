@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 上游免费模型并发闸门。
@@ -27,8 +28,11 @@ public class UpstreamRequestGate {
                 throw ApiException.unavailable("上游并发队列已满，请稍后重试");
             }
             meterRegistry.gauge("relay.upstream.queue.size", permits, semaphore -> semaphore.availablePermits());
+            AtomicBoolean released = new AtomicBoolean();
             return () -> {
-                permits.release();
+                if (released.compareAndSet(false, true)) {
+                    permits.release();
+                }
             };
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

@@ -3,6 +3,7 @@ package com.openrouter.relay.api.interceptor;
 import com.openrouter.relay.config.RelayProperties;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        if (request.getDispatcherType() != DispatcherType.REQUEST) {
+            return true;
+        }
         try {
             rateLimitStrategy.acquire(request, properties);
         } catch (ApiException exception) {

@@ -13,6 +13,7 @@ public class RelayProperties {
     private final Session session = new Session();
     private final Persistence persistence = new Persistence();
     private final UpstreamConcurrency upstreamConcurrency = new UpstreamConcurrency();
+    private final Stream stream = new Stream();
 
     @Getter
     @Setter
@@ -20,7 +21,7 @@ public class RelayProperties {
         private String baseUrl = "https://openrouter.ai/api/v1";
         private String apiKey = "";
         private int connectTimeoutMillis = 5_000;
-        private int readTimeoutMillis = 120_000;
+        private int readTimeoutMillis = 300_000;
         private int maxRetries = 2;
     }
 
@@ -43,6 +44,12 @@ public class RelayProperties {
     @Setter
     public static class UpstreamConcurrency {
         private int maxRequests = 4;
+    }
+
+    @Getter
+    @Setter
+    public static class Stream {
+        private long timeoutMillis = 300_000L;
     }
 
     @Getter
