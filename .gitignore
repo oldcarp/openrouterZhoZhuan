@@ -45,3 +45,7 @@ relay.db
 vision_req.json
 vision_direct.json
 vision_data.json
+### Deployment secrets and backups ###
+.env
+ops/docker/.env
+backups/

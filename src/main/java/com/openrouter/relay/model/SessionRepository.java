@@ -14,6 +14,8 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
 
     List<SessionEntity> findByExpiresAtBefore(LocalDateTime time);
 
+    long countByExpiresAtBefore(LocalDateTime time);
+
     @Query("""
             select session from SessionEntity session
             where session.status = :status

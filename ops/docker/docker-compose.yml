@@ -1,0 +1,59 @@
+name: openrouter-relay
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-openrouter_relay}
+      POSTGRES_USER: ${POSTGRES_USER:-openrouter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - relay-net
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: ops/docker/Dockerfile
+    image: openrouter-relay:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
+      RELAY_ADMIN_USERNAME: ${RELAY_ADMIN_USERNAME:-}
+      SPRING_PROFILES_ACTIVE: postgres
+      RELAY_DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-openrouter_relay}
+      RELAY_DATABASE_USERNAME: ${POSTGRES_USER:-openrouter}
+      RELAY_DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      RELAY_DB_POOL_SIZE: ${RELAY_DB_POOL_SIZE:-10}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75 -XX:+UseG1GC}
+    ports:
+      - "${RELAY_PORT:-8080}:8080"
+    volumes:
+      - relay-data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 45s
+    networks:
+      - relay-net
+
+networks:
+  relay-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  relay-data:

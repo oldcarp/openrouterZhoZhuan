@@ -7,16 +7,23 @@ public class ApiException extends RuntimeException {
     private final HttpStatus status;
     private final String code;
     private final long retryAfterMillis;
+    private final Integer upstreamStatus;
 
     public ApiException(HttpStatus status, String code, String message) {
-        this(status, code, message, 0L);
+        this(status, code, message, 0L, null);
     }
 
     public ApiException(HttpStatus status, String code, String message, long retryAfterMillis) {
+        this(status, code, message, retryAfterMillis, null);
+    }
+
+    public ApiException(HttpStatus status, String code, String message,
+                        long retryAfterMillis, Integer upstreamStatus) {
         super(message);
         this.status = status;
         this.code = code;
         this.retryAfterMillis = retryAfterMillis;
+        this.upstreamStatus = upstreamStatus;
     }
 
     public HttpStatus getStatus() {
@@ -31,6 +38,10 @@ public class ApiException extends RuntimeException {
         return retryAfterMillis;
     }
 
+    public Integer getUpstreamStatus() {
+        return upstreamStatus;
+    }
+
     public static ApiException badRequest(String message) {
         return new ApiException(HttpStatus.BAD_REQUEST, "invalid_request", message);
     }
@@ -41,6 +52,10 @@ public class ApiException extends RuntimeException {
 
     public static ApiException notFound(String message) {
         return new ApiException(HttpStatus.NOT_FOUND, "not_found", message);
+    }
+
+    public static ApiException forbidden(String message) {
+        return new ApiException(HttpStatus.FORBIDDEN, "forbidden", message);
     }
 
     public static ApiException conflict(String message) {

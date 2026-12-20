@@ -56,7 +56,15 @@ public class ModelSwitchOrchestrator {
     }
 
     public ChatResponse execute(ChatRequest request, List<ModelInfo> fallbacks, String sessionId) {
+        return execute(request, fallbacks, sessionId, null, null);
+    }
+
+    public ChatResponse execute(ChatRequest request, List<ModelInfo> fallbacks, String sessionId,
+                                String apiKeyId, String userId) {
         List<ModelInfo> attempts = new ArrayList<>();
+        ApiException lastError = null;
+        long totalBackoffMillis = 0L;
+        int totalRetryCount = 0;
         for (ModelInfo model : fallbacks) {
             if (attempts.size() >= MAX_ATTEMPTS
                     || !model.isEnabled()
@@ -69,22 +77,26 @@ public class ModelSwitchOrchestrator {
             while (true) {
                 try {
                     ChatResponse response = providerAdapter.chat(model, attemptRequest);
+                    metrics.recordUpstreamAttempt(model.getId(), true);
                     modelRegistry.clearRateLimit(model.getId());
                     if (!Boolean.TRUE.equals(response.getXRelay().getSwitched())) {
                         response.getXRelay().setSwitched(attempts.size() > 1);
                     }
                     if (attempts.size() > 1) {
-                        metrics.recordSwitch(attempts.get(0).getId(), model.getId());
-                        switchMetrics.recordSwitchReason("upstream_failure");
-                        switchRecorder.record(sessionId, attempts.get(0).getId(), model.getId(), "upstream_failure");
+                        recordSwitch(attempts.get(0), model, sessionId, lastError,
+                                totalBackoffMillis, totalRetryCount, apiKeyId, userId);
                     }
                     return response;
                 } catch (ApiException exception) {
+                    lastError = exception;
+                    metrics.recordUpstreamAttempt(model.getId(), false);
                     if (isNonRetryable(exception)) {
                         throw exception;
                     }
                     if (isRateLimited(exception) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES && rateLimitRetries == 0) {
                         rateLimitRetries++;
+                        totalRetryCount++;
+                        totalBackoffMillis += backoffMillis(exception);
                         markRateLimited(model, exception);
                         switchMetrics.recordRateLimitCooldown(model.getId());
                         switchMetrics.recordUpstreamBackoff(model.getId());
@@ -97,6 +109,30 @@ public class ModelSwitchOrchestrator {
             }
         }
         throw ApiException.unavailable("全部候选免费模型均不可用");
+    }
+
+    private void recordSwitch(ModelInfo from, ModelInfo to, String sessionId,
+                              ApiException lastError, long totalBackoffMillis, int totalRetryCount,
+                              String apiKeyId, String userId) {
+        String reason = SwitchFailureClassifier.reason(lastError);
+        metrics.recordSwitch(from.getId(), to.getId());
+        switchMetrics.recordSwitchReason(reason);
+        switchRecorder.record(new SwitchRecord(
+                null,
+                LocalDateTime.now(),
+                sessionId,
+                from.getId(),
+                to.getId(),
+                reason,
+                "success",
+                userId,
+                apiKeyId,
+                SwitchFailureClassifier.upstreamStatus(lastError),
+                SwitchFailureClassifier.errorType(lastError),
+                SwitchFailureClassifier.errorMessage(lastError),
+                totalBackoffMillis,
+                totalRetryCount
+        ));
     }
 
     private ChatRequest requestForModel(ChatRequest request, ModelInfo model) {
@@ -135,15 +171,21 @@ public class ModelSwitchOrchestrator {
     }
 
     private boolean isNonRetryable(ApiException exception) {
-        return exception.getStatus().is4xxClientError() && !isRateLimited(exception);
+        if (!exception.getStatus().is4xxClientError() || isRateLimited(exception)) {
+            return false;
+        }
+        return !"region_blocked".equalsIgnoreCase(exception.getCode());
+    }
+
+    private long backoffMillis(ApiException exception) {
+        return exception.getRetryAfterMillis() > 0
+                ? exception.getRetryAfterMillis()
+                : RATE_LIMIT_BACKOFF_MILLIS;
     }
 
     private void backoff(ApiException exception) {
-        long delay = exception.getRetryAfterMillis() > 0
-                ? exception.getRetryAfterMillis()
-                : RATE_LIMIT_BACKOFF_MILLIS;
         try {
-            Thread.sleep(delay);
+            Thread.sleep(backoffMillis(exception));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }

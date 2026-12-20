@@ -1,0 +1,9 @@
+.git
+.gitignore
+.idea
+target
+data
+*.log
+.tmp-*
+vision_*.json
+**/*.iml

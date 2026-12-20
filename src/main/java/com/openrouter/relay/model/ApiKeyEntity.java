@@ -34,6 +34,8 @@ public class ApiKeyEntity {
     private boolean enabled = true;
     private Integer monthlyQuota = 200;
     private Integer usedQuota = 0;
+    @Column(name = "rate_limit_rpm")
+    private Integer rateLimitRpm = 0;
     private LocalDateTime createdAt;
     private LocalDateTime expiresAt;
     private LocalDateTime lastUsedAt;

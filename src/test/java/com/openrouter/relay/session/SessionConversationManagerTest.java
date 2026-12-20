@@ -68,6 +68,32 @@ class SessionConversationManagerTest {
     }
 
     @Test
+    void preservesStoredAssistantModelWhenClientResendsHistoryWithoutProvenance() {
+        SessionStore store = new InMemorySessionStore();
+        Session session = store.create("u-1", "key-1");
+        Message first = message("user", "first");
+        store.append(session.getId(), first, "model-a");
+        store.append(session.getId(), Message.builder().role("assistant").content("answer")
+                .model("relay-a").upstreamModel("provider-a").build(), "relay-a");
+        SessionConversationManager manager = new SessionConversationManager(store);
+        ChatRequest request = ChatRequest.builder()
+                .sessionId(session.getId())
+                .messages(List.of(first, message("assistant", "answer"), message("user", "second")))
+                .build();
+
+        SessionConversationManager.SessionTurn turn = manager.begin(request, "u-1", "key-1");
+
+        assertThat(request.getMessages()).hasSize(3);
+        assertThat(request.getMessages().get(1).getModel()).isEqualTo("relay-a");
+        assertThat(request.getMessages().get(1).getUpstreamModel()).isEqualTo("provider-a");
+        turn.complete("relay-b", Message.builder().role("assistant").content("second-answer")
+                .model("relay-b").upstreamModel("provider-b").build());
+        Session updated = store.find(session.getId()).orElseThrow();
+        assertThat(updated.getMessages()).hasSize(4);
+        assertThat(updated.getMessages().get(1).getModel()).isEqualTo("relay-a");
+        assertThat(updated.getMessages().get(1).getUpstreamModel()).isEqualTo("provider-a");
+    }
+    @Test
     void serializesConcurrentTurnsForSameSessionWithoutLosingMessages() throws Exception {
         SessionStore store = new InMemorySessionStore();
         Session session = store.create("u-1", "key-1");

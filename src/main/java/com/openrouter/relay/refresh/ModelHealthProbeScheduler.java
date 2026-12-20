@@ -1,6 +1,8 @@
 package com.openrouter.relay.refresh;
 
 import com.openrouter.relay.adapter.ProviderAdapter;
+import com.openrouter.relay.coordination.DistributedJobGuard;
+import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
 import lombok.RequiredArgsConstructor;
@@ -10,6 +12,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -30,37 +33,44 @@ public class ModelHealthProbeScheduler {
 
     private final ModelRegistry modelRegistry;
     private final ProviderAdapter providerAdapter;
-    private final ExecutorService probeExecutor = Executors.newFixedThreadPool(PROBE_CONCURRENCY, runnable -> {
-        Thread thread = new Thread(runnable, "model-health-probe");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final DistributedJobGuard jobGuard;
     private final AtomicBoolean probing = new AtomicBoolean();
 
     @Scheduled(fixedDelayString = "${relay.health.probe-interval-millis:300000}",
             initialDelayString = "${relay.health.probe-initial-delay-millis:60000}")
     public void probe() {
-        if (!probing.compareAndSet(false, true)) {
+        Optional<LeaseLockManager.Lease> jobLease = jobGuard.tryAcquire("model-health-probe");
+        if (jobLease.isEmpty()) {
+            log.debug("其他实例正在执行健康探测，本实例跳过");
             return;
         }
-        try {
-            List<ModelInfo> models = modelRegistry.listEnabled();
-            long now = Instant.now().toEpochMilli();
-            models.stream()
-                    .filter(model -> !inCooldown(model, now))
-                    .forEach(model -> probeExecutor.submit(() -> probeModel(model)));
-        } finally {
-            // 任务可能仍在线程池中执行，延迟关闭探测开关，确保健康状态不会被重复覆盖。
-            probeExecutor.shutdown();
-            try {
-                if (!probeExecutor.awaitTermination(60, TimeUnit.SECONDS)) {
-                    probeExecutor.shutdownNow();
-                }
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                probeExecutor.shutdownNow();
+        try (LeaseLockManager.Lease ignored = jobLease.get()) {
+            if (!probing.compareAndSet(false, true)) {
+                return;
             }
-            probing.set(false);
+            ExecutorService executor = Executors.newFixedThreadPool(PROBE_CONCURRENCY, runnable -> {
+                Thread thread = new Thread(runnable, "model-health-probe");
+                thread.setDaemon(true);
+                return thread;
+            });
+            try {
+                List<ModelInfo> models = modelRegistry.listEnabled();
+                long now = Instant.now().toEpochMilli();
+                models.stream()
+                        .filter(model -> !inCooldown(model, now))
+                        .forEach(model -> executor.submit(() -> probeModel(model)));
+            } finally {
+                executor.shutdown();
+                try {
+                    if (!executor.awaitTermination(60, TimeUnit.SECONDS)) {
+                        executor.shutdownNow();
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    executor.shutdownNow();
+                }
+                probing.set(false);
+            }
         }
     }
 

@@ -3,12 +3,17 @@ package com.openrouter.relay.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
 import com.openrouter.relay.adapter.impl.OpenRouterAdapter;
+import com.openrouter.relay.api.interceptor.JdbcSlidingWindowRateLimitStrategy;
+import com.openrouter.relay.api.interceptor.RateLimitInterceptor;
 import com.openrouter.relay.auth.ApiKeyRepository;
 import com.openrouter.relay.auth.AuthService;
 import com.openrouter.relay.auth.UserRepository;
 import com.openrouter.relay.auth.filter.ApiKeyInterceptor;
-import com.openrouter.relay.api.interceptor.RateLimitInterceptor;
+import com.openrouter.relay.coordination.DistributedJobGuard;
+import com.openrouter.relay.coordination.JdbcLeaseLockManager;
+import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.metrics.RelayMetrics;
+import com.openrouter.relay.policy.PolicyService;
 import com.openrouter.relay.model.ArchivedSessionRepository;
 import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.ModelRegistry;
@@ -28,6 +33,7 @@ import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.SqliteSessionStore;
 import okhttp3.OkHttpClient;
@@ -35,6 +41,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -95,7 +102,8 @@ public class RelayConfiguration implements WebMvcConfigurer {
     public AuthService authService(UserRepository userRepository,
                                    ApiKeyRepository apiKeyRepository,
                                    PasswordEncoder passwordEncoder) {
-        return new AuthService(userRepository, apiKeyRepository, passwordEncoder);
+        return new AuthService(userRepository, apiKeyRepository, passwordEncoder,
+                properties.getAuth().getAdminUsername());
     }
 
     @Bean
@@ -104,8 +112,26 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public RateLimitInterceptor rateLimitInterceptor(RelayMetrics metrics) {
-        return new RateLimitInterceptor(properties, metrics);
+    public JdbcLeaseLockManager leaseLockManager(JdbcTemplate jdbcTemplate) {
+        return new JdbcLeaseLockManager(jdbcTemplate, properties.getCoordination().getInstanceId());
+    }
+
+    @Bean
+    public DistributedJobGuard distributedJobGuard(LeaseLockManager leaseLockManager) {
+        return new DistributedJobGuard(leaseLockManager, leaseDuration());
+    }
+
+    @Bean
+    public JdbcSlidingWindowRateLimitStrategy rateLimitStrategy(JdbcTemplate jdbcTemplate,
+                                                                  LeaseLockManager leaseLockManager) {
+        return new JdbcSlidingWindowRateLimitStrategy(jdbcTemplate, leaseLockManager,
+                leaseDuration(), Duration.ofMillis(properties.getCoordination().getRateLimitWaitMillis()));
+    }
+
+    @Bean
+    public RateLimitInterceptor rateLimitInterceptor(RelayMetrics metrics,
+                                                       JdbcSlidingWindowRateLimitStrategy rateLimitStrategy) {
+        return new RateLimitInterceptor(properties, metrics, rateLimitStrategy, rateLimitStrategy);
     }
 
     @Bean
@@ -116,8 +142,20 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public QuotaLedger quotaLedger(QuotaUsageRepository quotaUsageRepository) {
-        return new SqliteQuotaLedger(quotaUsageRepository);
+    public SessionConversationManager sessionConversationManager(SessionStore sessionStore,
+                                                                   LeaseLockManager leaseLockManager) {
+        return new SessionConversationManager(sessionStore, leaseLockManager, leaseDuration(),
+                Duration.ofMillis(properties.getCoordination().getSessionWaitMillis()));
+    }
+
+    @Bean
+    public QuotaLedger quotaLedger(QuotaUsageRepository quotaUsageRepository,
+                                   JdbcTemplate jdbcTemplate,
+                                   PolicyService policyService) {
+        return new SqliteQuotaLedger(quotaUsageRepository, jdbcTemplate,
+                properties.getQuota().getDefaultDailyTokenLimit(),
+                properties.getQuota().getDefaultRequestWindowLimit(),
+                policyService);
     }
 
     @Bean
@@ -126,13 +164,17 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public UpstreamRequestGate upstreamRequestGate(RelayMetrics metrics) {
-        return new UpstreamRequestGate(properties.getUpstreamConcurrency().getMaxRequests(), metrics.registry());
+    public UpstreamRequestGate upstreamRequestGate(RelayMetrics metrics, LeaseLockManager leaseLockManager) {
+        return new UpstreamRequestGate(properties.getUpstreamConcurrency().getMaxRequests(),
+                metrics.registry(), leaseLockManager, leaseDuration(),
+                Duration.ofMillis(properties.getCoordination().getUpstreamWaitMillis()));
     }
 
     @Bean
-    public ModelScheduler modelScheduler(ModelRegistry registry, QuotaLedger quotaLedger) {
-        return new ModelScheduler(new QuotaHealthSchedulerStrategy(), registry, quotaLedger);
+    public ModelScheduler modelScheduler(ModelRegistry registry,
+                                         QuotaLedger quotaLedger,
+                                         PolicyService policyService) {
+        return new ModelScheduler(new QuotaHealthSchedulerStrategy(), registry, quotaLedger, policyService);
     }
 
     @Bean
@@ -169,9 +211,11 @@ public class RelayConfiguration implements WebMvcConfigurer {
     public ModelSnapshotRefresher modelSnapshotRefresher(OkHttpClient httpClient,
                                                          ObjectMapper objectMapper,
                                                          ModelRegistry modelRegistry,
-                                                         ModelSnapshotStore snapshotStore) {
+                                                         ModelSnapshotStore snapshotStore,
+                                                         DistributedJobGuard jobGuard) {
         return new ModelSnapshotRefresher(httpClient, objectMapper, modelRegistry, snapshotStore,
-                properties.getUpstream().getBaseUrl(), properties.getUpstream().getApiKey(), true);
+                properties.getUpstream().getBaseUrl(), properties.getUpstream().getApiKey(),
+                properties.getRefresh().isEnabled(), jobGuard);
     }
 
     @Override
@@ -181,5 +225,9 @@ public class RelayConfiguration implements WebMvcConfigurer {
                 .excludePathPatterns("/v1/auth/register", "/v1/auth/login");
         registry.addInterceptor(rateLimitInterceptorProvider.getObject())
                 .addPathPatterns("/v1/**");
+    }
+
+    private Duration leaseDuration() {
+        return Duration.ofMillis(properties.getCoordination().getLeaseMillis());
     }
 }

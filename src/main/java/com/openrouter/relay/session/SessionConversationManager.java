@@ -1,15 +1,17 @@
 package com.openrouter.relay.session;
 
+import com.openrouter.relay.coordination.InMemoryLeaseLockManager;
+import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.Message;
 import com.openrouter.relay.model.Session;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -18,29 +20,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class SessionConversationManager {
 
-    private static final int LOCK_STRIPES = 128;
+    private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(30);
+    private static final Duration DEFAULT_WAIT_TIMEOUT = Duration.ofSeconds(120);
 
     private final SessionStore sessionStore;
-    private final Semaphore[] sessionLocks = new Semaphore[LOCK_STRIPES];
+    private final LeaseLockManager lockManager;
+    private final Duration leaseDuration;
+    private final Duration waitTimeout;
 
     public SessionConversationManager(SessionStore sessionStore) {
+        this(sessionStore, new InMemoryLeaseLockManager(), DEFAULT_LEASE_DURATION, DEFAULT_WAIT_TIMEOUT);
+    }
+
+    public SessionConversationManager(SessionStore sessionStore,
+                                      LeaseLockManager lockManager,
+                                      Duration leaseDuration,
+                                      Duration waitTimeout) {
         this.sessionStore = sessionStore;
-        for (int index = 0; index < sessionLocks.length; index++) {
-            sessionLocks[index] = new Semaphore(1, true);
-        }
+        this.lockManager = lockManager;
+        this.leaseDuration = leaseDuration;
+        this.waitTimeout = waitTimeout;
     }
 
     public SessionTurn begin(ChatRequest request, String userId, String apiKeyId) {
         String requestedId = normalize(request.getSessionId());
-        Semaphore semaphore = null;
+        LeaseLockManager.Lease lease = null;
         if (requestedId != null) {
-            semaphore = lockFor(requestedId);
-            try {
-                semaphore.acquire();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw ApiException.unavailable("等待会话处理时被中断");
-            }
+            lease = lockManager.acquire(lockKey(requestedId), leaseDuration, waitTimeout);
         }
         try {
             Session session;
@@ -79,10 +85,10 @@ public class SessionConversationManager {
             List<Message> effective = mergeMessages(stored, incoming);
             request.setSessionId(sessionId);
             request.setMessages(new ArrayList<>(effective));
-            return new SessionTurn(sessionId, session, effective, semaphore);
+            return new SessionTurn(sessionId, session, effective, lease);
         } catch (RuntimeException exception) {
-            if (semaphore != null) {
-                semaphore.release();
+            if (lease != null) {
+                lease.close();
             }
             throw exception;
         }
@@ -97,7 +103,12 @@ public class SessionConversationManager {
         int commonPrefix = commonPrefix(storedCopy, incomingCopy);
         if (commonPrefix == storedCopy.size()) {
             // 客户端发送了完整历史，或是在完整历史后追加了新消息。
-            return incomingCopy;
+            // 保留服务端历史中的模型溯源字段，只追加客户端新增部分。
+            List<Message> merged = new ArrayList<>(storedCopy);
+            if (incomingCopy.size() > commonPrefix) {
+                merged.addAll(incomingCopy.subList(commonPrefix, incomingCopy.size()));
+            }
+            return merged;
         }
         if (incomingCopy.size() == 1) {
             // 单条消息通常表示本轮新输入，即使内容与历史首条相同也按新一轮追加。
@@ -139,23 +150,24 @@ public class SessionConversationManager {
         return sessionId == null || sessionId.isBlank() ? null : sessionId.trim();
     }
 
-    private Semaphore lockFor(String sessionId) {
-        return sessionLocks[Math.floorMod(sessionId.hashCode(), sessionLocks.length)];
+    private static String lockKey(String sessionId) {
+        return "session:" + sessionId;
     }
 
     public final class SessionTurn implements AutoCloseable {
         private final String sessionId;
         private final Session session;
         private final List<Message> effectiveMessages;
-        private final Semaphore semaphore;
+        private final LeaseLockManager.Lease lease;
         private final AtomicBoolean released = new AtomicBoolean();
         private boolean userPersisted;
 
-        private SessionTurn(String sessionId, Session session, List<Message> effectiveMessages, Semaphore semaphore) {
+        private SessionTurn(String sessionId, Session session, List<Message> effectiveMessages,
+                            LeaseLockManager.Lease lease) {
             this.sessionId = sessionId;
             this.session = session;
             this.effectiveMessages = List.copyOf(effectiveMessages);
-            this.semaphore = semaphore;
+            this.lease = lease;
         }
 
         public String sessionId() {
@@ -170,6 +182,7 @@ public class SessionConversationManager {
             if (released.get() || userPersisted) {
                 return;
             }
+            ensureLeaseHeld();
             session.setMessages(new ArrayList<>(effectiveMessages));
             session.setMessageCount(effectiveMessages.size());
             if (modelId != null && !modelId.isBlank()) {
@@ -184,6 +197,7 @@ public class SessionConversationManager {
                 return;
             }
             try {
+                ensureLeaseHeld();
                 List<Message> messages = new ArrayList<>(effectiveMessages);
                 if (assistantMessage != null) {
                     messages.add(assistantMessage);
@@ -195,20 +209,26 @@ public class SessionConversationManager {
                 }
                 sessionStore.save(session);
             } finally {
-                releaseSemaphore();
+                releaseLease();
             }
         }
 
         @Override
         public void close() {
             if (released.compareAndSet(false, true)) {
-                releaseSemaphore();
+                releaseLease();
             }
         }
 
-        private void releaseSemaphore() {
-            if (semaphore != null) {
-                semaphore.release();
+        private void ensureLeaseHeld() {
+            if (lease != null && !lease.isHeld()) {
+                throw ApiException.unavailable("会话处理租约已失效，请重试");
+            }
+        }
+
+        private void releaseLease() {
+            if (lease != null) {
+                lease.close();
             }
         }
     }

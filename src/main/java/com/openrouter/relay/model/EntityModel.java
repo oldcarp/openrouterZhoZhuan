@@ -23,6 +23,8 @@ public class EntityModel {
     private String name;
 
     private Long contextLength;
+    private Double inputCost;
+    private Double outputCost;
 
     private boolean reasoning;
     private boolean tools;

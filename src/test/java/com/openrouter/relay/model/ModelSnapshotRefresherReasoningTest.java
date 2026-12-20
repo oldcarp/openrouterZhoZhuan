@@ -3,6 +3,11 @@ package com.openrouter.relay.model;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.refresh.ModelSnapshotRefresher;
 import com.openrouter.relay.refresh.ModelSnapshotStore;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -19,6 +24,47 @@ class ModelSnapshotRefresherReasoningTest {
     @TempDir
     Path tempDir;
 
+    @Test
+    void parsesOpenRouterPromptAndCompletionPricing() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        var root = mapper.createObjectNode();
+        var model = mapper.createObjectNode();
+        model.put("id", "vendor/cost-model:free");
+        model.put("name", "Cost Model");
+        model.put("context_length", 32_000);
+        var architecture = model.putObject("architecture");
+        architecture.putArray("input_modalities").add("text");
+        model.putArray("supported_parameters").add("tools");
+        var pricing = model.putObject("pricing");
+        pricing.put("prompt", "0.000001");
+        pricing.put("completion", "0.000002");
+        root.putArray("data").add(model);
+        String body = mapper.writeValueAsString(root);
+        OkHttpClient client = new OkHttpClient.Builder()
+                .addInterceptor(chain -> new Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(ResponseBody.create(body, MediaType.get("application/json")))
+                        .build())
+                .build();
+
+        ModelRepository repository = mock(ModelRepository.class);
+        when(repository.count()).thenReturn(0L);
+        when(repository.findByEnabledTrueOrderByPriorityAsc()).thenReturn(java.util.List.of());
+        when(repository.save(any(EntityModel.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        doNothing().when(repository).deleteAll();
+        ModelRegistry registry = new ModelRegistry(repository);
+        var refresher = new ModelSnapshotRefresher(client, mapper, registry,
+                new ModelSnapshotStore(tempDir.resolve("cost-snapshot.json")),
+                "https://example.test/api/v1", "test-key", true);
+
+        ModelInfo parsed = refresher.refresh().models().get(0);
+
+        assertThat(parsed.getInputCost()).isEqualTo(0.000001D);
+        assertThat(parsed.getOutputCost()).isEqualTo(0.000002D);
+    }
     @Test
     void recognizesBothReasoningParameterNames() {
         ObjectMapper mapper = new ObjectMapper();

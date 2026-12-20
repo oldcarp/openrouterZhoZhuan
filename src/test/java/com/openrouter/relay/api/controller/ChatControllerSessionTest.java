@@ -64,7 +64,11 @@ class ChatControllerSessionTest {
                 request(user, apiKey), new MockHttpServletResponse());
 
         assertThat(result.getXRelay().getSessionId()).isEqualTo("s-existing");
+        assertThat(result.getChoices().get(0).getMessage().getModel()).isEqualTo("z-ai/glm-5.3:free");
+        assertThat(result.getChoices().get(0).getMessage().getUpstreamModel()).isEqualTo("z-ai/glm-5.3:free");
         assertThat(sessionStore.find("s-existing").orElseThrow().getMessages()).hasSize(2);
+        assertThat(sessionStore.find("s-existing").orElseThrow().getMessages().get(1).getModel())
+                .isEqualTo("z-ai/glm-5.3:free");
     }
 
     @Test
@@ -91,6 +95,9 @@ class ChatControllerSessionTest {
                 .extracting(Message::getContent)
                 .containsExactly("remember PINE-7391", "reply-model-a", "what is my code", "reply-model-b");
         assertThat(sessionStore.find("s-cross").orElseThrow().getCurrentModel()).isEqualTo("model-b");
+        assertThat(sessionStore.find("s-cross").orElseThrow().getMessages().get(3).getModel()).isEqualTo("model-b");
+        assertThat(sessionStore.find("s-cross").orElseThrow().getMessages().get(3).getUpstreamModel())
+                .isEqualTo("model-b");
     }
 
     @Test
@@ -139,6 +146,9 @@ class ChatControllerSessionTest {
                 .extracting(Message::getContent)
                 .containsExactly("stream one", "stream-model-a", "stream two", "stream-model-b");
         assertThat(sessionStore.find("s-stream").orElseThrow().getCurrentModel()).isEqualTo("model-b");
+        assertThat(sessionStore.find("s-stream").orElseThrow().getMessages().get(3).getModel()).isEqualTo("model-b");
+        assertThat(sessionStore.find("s-stream").orElseThrow().getMessages().get(3).getUpstreamModel())
+                .isEqualTo("model-b");
     }
 
     @Test
@@ -170,6 +180,43 @@ class ChatControllerSessionTest {
         assertThat(sessionStore.find("s-fallback").orElseThrow().getCurrentModel()).isEqualTo("second");
         assertThat(sessionStore.find("s-fallback").orElseThrow().getMessages())
                 .extracting(Message::getContent).containsExactly("hello", "fallback-answer");
+        assertThat(sessionStore.find("s-fallback").orElseThrow().getMessages().get(1).getModel())
+                .isEqualTo("second");
+        assertThat(sessionStore.find("s-fallback").orElseThrow().getMessages().get(1).getUpstreamModel())
+                .isEqualTo("second");
+    }
+
+    @Test
+    void recordsSeparateRelayAndUpstreamModelsOnAssistantMessage() {
+        ModelRouter router = mock(ModelRouter.class);
+        ModelRegistry registry = mock(ModelRegistry.class);
+        ProviderAdapter providerAdapter = mock(ProviderAdapter.class);
+        SessionStore sessionStore = new InMemorySessionStore();
+        when(router.route(any())).thenReturn(ModelInfo.builder().id("relay-alias").modality("text").build());
+        ChatResponse response = ChatResponse.builder()
+                .id("cmpl-provenance")
+                .model("provider-actual")
+                .choices(List.of(Choice.builder()
+                        .index(0)
+                        .message(Message.builder().role("assistant").content("ok").build())
+                        .finishReason("stop")
+                        .build()))
+                .xRelay(XRelay.builder().modelUsed("relay-alias").upstreamModel("provider-actual")
+                        .switched(false).build())
+                .build();
+        when(providerAdapter.chat(any(), any())).thenReturn(response);
+        ChatController controller = controller(router, providerAdapter, sessionStore, registry);
+
+        ChatResponse result = (ChatResponse) controller.completions(
+                ChatRequest.builder().model("relay-alias").sessionId("s-provenance")
+                        .messages(List.of(message("user", "hello"))).build(),
+                request(user(), apiKey()), new MockHttpServletResponse());
+
+        assertThat(result.getChoices().get(0).getMessage().getModel()).isEqualTo("relay-alias");
+        assertThat(result.getChoices().get(0).getMessage().getUpstreamModel()).isEqualTo("provider-actual");
+        Message stored = sessionStore.find("s-provenance").orElseThrow().getMessages().get(1);
+        assertThat(stored.getModel()).isEqualTo("relay-alias");
+        assertThat(stored.getUpstreamModel()).isEqualTo("provider-actual");
     }
 
     private ModelRouter routingMock() {

@@ -367,6 +367,8 @@ public class OpenRouterAdapter implements ProviderAdapter {
                         .id(node.path("id").asText())
                         .name(node.path("name").asText(node.path("id").asText()))
                         .modality("text")
+                        .inputCost(0.0D)
+                        .outputCost(0.0D)
                         .enabled(true)
                         .priority("9")
                         .healthScore(100.0D)

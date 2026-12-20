@@ -11,6 +11,8 @@ import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
+import com.openrouter.relay.scheduler.fallback.SwitchFailureClassifier;
+import com.openrouter.relay.scheduler.fallback.SwitchRecord;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
@@ -76,11 +78,20 @@ public class StreamModelSwitchOrchestrator {
     public SseEmitter execute(ChatRequest request, List<ModelInfo> candidates,
                               String sessionId, String modelPool, boolean translated,
                               long timeoutMillis, RelayStreamListener relayListener) {
+        return execute(request, candidates, sessionId, modelPool, translated,
+                timeoutMillis, relayListener, null, null);
+    }
+
+    public SseEmitter execute(ChatRequest request, List<ModelInfo> candidates,
+                              String sessionId, String modelPool, boolean translated,
+                              long timeoutMillis, RelayStreamListener relayListener,
+                              String apiKeyId, String userId) {
         SseEmitter emitter = new SseEmitter(timeoutMillis);
         List<ModelInfo> attempts = new ArrayList<>();
         executor.execute(() -> {
             try {
-                run(request, candidates, attempts, emitter, sessionId, modelPool, translated, relayListener);
+                run(request, candidates, attempts, emitter, sessionId, modelPool, translated,
+                        relayListener, apiKeyId, userId);
             } catch (Throwable throwable) {
                 log.error("stream switch orchestrator failed, models={}",
                         candidates.stream().map(ModelInfo::getId).toList(), throwable);
@@ -96,9 +107,11 @@ public class StreamModelSwitchOrchestrator {
 
     private void run(ChatRequest request, List<ModelInfo> candidates, List<ModelInfo> attempts,
                      SseEmitter emitter, String sessionId, String modelPool, boolean translated,
-                     RelayStreamListener relayListener) {
+                     RelayStreamListener relayListener, String apiKeyId, String userId) {
         UpstreamEventListener listener = new UpstreamEventListener(emitter, relayListener);
         ApiException lastError = null;
+        long totalBackoffMillis = 0L;
+        int totalRetryCount = 0;
         for (ModelInfo model : candidates) {
             if (attempts.size() >= MAX_ATTEMPTS || !model.isEnabled() || inRateLimitCooldown(model)) {
                 continue;
@@ -114,22 +127,27 @@ public class StreamModelSwitchOrchestrator {
                     if (!listener.started()) {
                         throw ApiException.upstream("上游未返回有效流式数据");
                     }
+                    metrics.recordUpstreamAttempt(model.getId(), true);
                     if (switched) {
-                        recordSwitch(attempts.get(0), model, sessionId);
+                        recordSwitch(attempts.get(0), model, sessionId, lastError,
+                                totalBackoffMillis, totalRetryCount, apiKeyId, userId);
                     }
                     modelRegistry.clearRateLimit(model.getId());
                     return;
                 } catch (ApiException exception) {
+                    lastError = exception;
                     if (listener.started()) {
                         return;
                     }
+                    metrics.recordUpstreamAttempt(model.getId(), false);
                     if (isNonRetryable(exception)) {
-                        lastError = exception;
                         break;
                     }
                     if (isRateLimited(exception) && rateLimitRetries < MAX_RATE_LIMIT_RETRIES
                             && rateLimitRetries == 0) {
                         rateLimitRetries++;
+                        totalRetryCount++;
+                        totalBackoffMillis += backoffMillis(exception);
                         markRateLimited(model, exception);
                         metrics.recordRateLimitCooldown(model.getId());
                         metrics.recordUpstreamBackoff(model.getId());
@@ -137,12 +155,12 @@ public class StreamModelSwitchOrchestrator {
                         continue;
                     }
                     updateHealthSafely(model);
-                    lastError = exception;
                     break;
                 } catch (Exception exception) {
                     if (listener.started()) {
                         return;
                     }
+                    metrics.recordUpstreamAttempt(model.getId(), false);
                     log.warn("stream upstream failed before first data, model={}", model.getId(), exception);
                     updateHealthSafely(model);
                     lastError = ApiException.upstream("上游流式请求失败");
@@ -150,6 +168,7 @@ public class StreamModelSwitchOrchestrator {
                 }
             }
         }
+        metrics.recordChat(candidates.isEmpty() ? "stream" : candidates.get(0).getId(), false);
         finishWithError(emitter, lastError == null
                 ? ApiException.unavailable("全部流式备选模型不可用") : lastError, relayListener);
     }
@@ -174,10 +193,28 @@ public class StreamModelSwitchOrchestrator {
                 .build();
     }
 
-    private void recordSwitch(ModelInfo from, ModelInfo to, String sessionId) {
+    private void recordSwitch(ModelInfo from, ModelInfo to, String sessionId,
+                              ApiException lastError, long totalBackoffMillis, int totalRetryCount,
+                              String apiKeyId, String userId) {
+        String reason = SwitchFailureClassifier.reason(lastError);
         metrics.recordSwitch(from.getId(), to.getId());
-        metrics.recordSwitchReason("upstream_failure");
-        switchRecorder.record(sessionId, from.getId(), to.getId(), "upstream_failure");
+        metrics.recordSwitchReason(reason);
+        switchRecorder.record(new SwitchRecord(
+                null,
+                LocalDateTime.now(),
+                sessionId,
+                from.getId(),
+                to.getId(),
+                reason,
+                "success",
+                userId,
+                apiKeyId,
+                SwitchFailureClassifier.upstreamStatus(lastError),
+                SwitchFailureClassifier.errorType(lastError),
+                SwitchFailureClassifier.errorMessage(lastError),
+                totalBackoffMillis,
+                totalRetryCount
+        ));
     }
 
     private void finishWithError(SseEmitter emitter, ApiException exception,
@@ -220,11 +257,14 @@ public class StreamModelSwitchOrchestrator {
         return exception.getStatus().is4xxClientError() && !isRateLimited(exception);
     }
 
-    private void backoff(ApiException exception) {
-        long delay = exception.getRetryAfterMillis() > 0
+    private long backoffMillis(ApiException exception) {
+        return exception.getRetryAfterMillis() > 0
                 ? exception.getRetryAfterMillis() : RATE_LIMIT_BACKOFF_MILLIS;
+    }
+
+    private void backoff(ApiException exception) {
         try {
-            Thread.sleep(delay);
+            Thread.sleep(backoffMillis(exception));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
@@ -435,14 +475,14 @@ public class StreamModelSwitchOrchestrator {
                 return;
             }
             String content = answer.length() > 0 ? answer.toString() : reasoning.toString();
-            relayListener.finish(sessionId, modelUsed, usage, content);
+            relayListener.finish(sessionId, modelUsed, upstreamModel, usage, content);
         }
     }
 
     public interface RelayStreamListener {
         QuotaSnapshot recordUsage(String modelId, StreamChunk.Usage usage);
 
-        void finish(String sessionId, String modelId, StreamChunk.Usage usage, String content);
+        void finish(String sessionId, String modelId, String upstreamModel, StreamChunk.Usage usage, String content);
 
         void closeUpstreamSlot();
     }

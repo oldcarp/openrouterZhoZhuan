@@ -31,13 +31,20 @@ public class UpstreamErrorClassifier {
 
     public ApiException toApiException(UpstreamError error) {
         return switch (error.getType()) {
-            case RATE_LIMITED -> ApiException.rateLimited(error.getMessage(), error.getRetryAfterMillis());
-            case REGION_BLOCKED -> new ApiException(HttpStatus.FORBIDDEN, "region_blocked", error.getMessage());
-            case AUTH -> ApiException.unauthorized(error.getMessage());
-            case INVALID_REQUEST -> ApiException.badRequest(error.getMessage());
-            case TIMEOUT -> ApiException.upstream("上游处理超时");
-            case CONNECTION -> ApiException.upstream("上游连接失败");
-            case UNKNOWN -> ApiException.upstream("上游异常: " + error.getStatus());
+            case RATE_LIMITED -> new ApiException(HttpStatus.TOO_MANY_REQUESTS, "rate_limited",
+                    error.getMessage(), error.getRetryAfterMillis(), error.getStatus());
+            case REGION_BLOCKED -> new ApiException(HttpStatus.FORBIDDEN, "region_blocked",
+                    error.getMessage(), 0L, error.getStatus());
+            case AUTH -> new ApiException(HttpStatus.UNAUTHORIZED, "unauthorized",
+                    error.getMessage(), 0L, error.getStatus());
+            case INVALID_REQUEST -> new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+                    error.getMessage(), 0L, error.getStatus());
+            case TIMEOUT -> new ApiException(HttpStatus.BAD_GATEWAY, "upstream_error",
+                    "上游处理超时", 0L, error.getStatus());
+            case CONNECTION -> new ApiException(HttpStatus.BAD_GATEWAY, "upstream_error",
+                    "上游连接失败", 0L, error.getStatus());
+            case UNKNOWN -> new ApiException(HttpStatus.BAD_GATEWAY, "upstream_error",
+                    "上游异常: " + error.getStatus(), 0L, error.getStatus());
         };
     }
 }

@@ -5,6 +5,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -13,10 +14,13 @@ import java.time.LocalDate;
 @Getter
 @Setter
 @Entity
-@Table(name = "api_key_quotas", indexes = {
-        @Index(name = "idx_quotas_key", columnList = "api_key_id"),
-        @Index(name = "idx_quotas_date", columnList = "date")
-})
+@Table(name = "api_key_quotas",
+        uniqueConstraints = @UniqueConstraint(name = "ux_api_key_quotas_key_model_date",
+                columnNames = {"api_key_id", "model_id", "date"}),
+        indexes = {
+                @Index(name = "idx_quotas_key", columnList = "api_key_id"),
+                @Index(name = "idx_quotas_date", columnList = "date")
+        })
 public class QuotaUsageEntity {
 
     @Id

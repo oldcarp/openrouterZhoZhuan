@@ -15,6 +15,12 @@ public class RelayProperties {
     private final UpstreamConcurrency upstreamConcurrency = new UpstreamConcurrency();
     private final Stream stream = new Stream();
     private final Context context = new Context();
+    private final Coordination coordination = new Coordination();
+    private final Quota quota = new Quota();
+    private final Refresh refresh = new Refresh();
+    private final Auth auth = new Auth();
+    private final Policy policy = new Policy();
+    private final Alert alert = new Alert();
 
     @Getter
     @Setter
@@ -66,5 +72,57 @@ public class RelayProperties {
         private int retentionDays = 30;
         private int archiveAfterDays = 7;
         private int archiveBatchSize = 200;
+    }
+
+    @Getter
+    @Setter
+    public static class Refresh {
+        private boolean enabled = true;
+    }
+
+    @Getter
+    @Setter
+    public static class Auth {
+        private String adminUsername = "";
+    }
+
+    @Getter
+    @Setter
+    public static class Policy {
+        private long cacheSeconds = 15L;
+        private int defaultSchedulingPriority = 0;
+        private double defaultSchedulingWeight = 1.0D;
+    }
+
+    @Getter
+    @Setter
+    public static class Alert {
+        private boolean enabled = true;
+        private long evaluationIntervalMillis = 60_000L;
+        private long windowMillis = 300_000L;
+        private long initialDelayMillis = 30_000L;
+        private int minimumSamples = 5;
+        private double queueRejectionRate = 0.05D;
+        private double entryRateLimitRate = 0.10D;
+        private double upstream429Rate = 0.05D;
+        private double switchRate = 0.50D;
+        private double upstreamErrorRate = 0.05D;
+    }
+
+    @Getter
+    @Setter
+    public static class Quota {
+        private int defaultDailyTokenLimit = 1_000_000_000;
+        private int defaultRequestWindowLimit = 0;
+    }
+
+    @Getter
+    @Setter
+    public static class Coordination {
+        private String instanceId = "";
+        private long leaseMillis = 30_000L;
+        private long sessionWaitMillis = 120_000L;
+        private long rateLimitWaitMillis = 1_000L;
+        private long upstreamWaitMillis = 200L;
     }
 }

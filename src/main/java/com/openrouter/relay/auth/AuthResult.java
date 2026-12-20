@@ -8,5 +8,6 @@ import lombok.Data;
 public class AuthResult {
     private final String userId;
     private final String username;
+    private final String apiKeyId;
     private final String token;
 }

@@ -63,6 +63,8 @@ public final class DefaultModelCatalog {
                 .id(id)
                 .name(name)
                 .contextLength((long) context)
+                .inputCost(0.0D)
+                .outputCost(0.0D)
                 .modality(modality)
                 .category(category.getCode())
                 .description(description)

@@ -12,8 +12,17 @@ public class RelayMetrics {
         this.registry = registry;
     }
 
+    public void recordEntryRequest() {
+        registry.counter("relay.entry.requests").increment();
+    }
+
     public void recordChat(String model, boolean success) {
         registry.counter("relay.chat.requests", "model", model, "result", String.valueOf(success)).increment();
+    }
+
+    public void recordUpstreamAttempt(String model, boolean success) {
+        registry.counter("relay.upstream.attempts", "model", model,
+                "result", String.valueOf(success)).increment();
     }
 
     public void recordSwitch(String from, String to) {

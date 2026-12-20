@@ -1,24 +1,27 @@
 package com.openrouter.relay.session;
 
 import com.openrouter.relay.config.RelayProperties;
+import com.openrouter.relay.coordination.DistributedJobGuard;
+import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.model.ArchivedSessionEntity;
 import com.openrouter.relay.model.ArchivedSessionRepository;
 import com.openrouter.relay.model.SessionEntity;
 import com.openrouter.relay.model.SessionRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class SessionRetentionScheduler {
 
     private static final String ACTIVE_STATUS = "active";
@@ -26,11 +29,46 @@ public class SessionRetentionScheduler {
     private final SessionRepository sessionRepository;
     private final ArchivedSessionRepository archivedSessionRepository;
     private final RelayProperties properties;
+    private final DistributedJobGuard jobGuard;
+    private final TransactionTemplate transactionTemplate;
+
+    public SessionRetentionScheduler(SessionRepository sessionRepository,
+                                     ArchivedSessionRepository archivedSessionRepository,
+                                     RelayProperties properties) {
+        this(sessionRepository, archivedSessionRepository, properties, null, null);
+    }
+
+    @Autowired
+    public SessionRetentionScheduler(SessionRepository sessionRepository,
+                                     ArchivedSessionRepository archivedSessionRepository,
+                                     RelayProperties properties,
+                                     DistributedJobGuard jobGuard,
+                                     PlatformTransactionManager transactionManager) {
+        this.sessionRepository = sessionRepository;
+        this.archivedSessionRepository = archivedSessionRepository;
+        this.properties = properties;
+        this.jobGuard = jobGuard;
+        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
 
     @Scheduled(fixedDelayString = "${relay.session.cleanup-interval-millis:3600000}",
             initialDelayString = "${relay.session.cleanup-initial-delay-millis:60000}")
-    @Transactional
     public void maintainSessions() {
+        if (jobGuard == null || transactionTemplate == null) {
+            runMaintenance();
+            return;
+        }
+        Optional<LeaseLockManager.Lease> lease = jobGuard.tryAcquire("session-retention");
+        if (lease.isEmpty()) {
+            log.debug("其他实例正在维护会话，本实例跳过");
+            return;
+        }
+        try (LeaseLockManager.Lease ignored = lease.get()) {
+            transactionTemplate.executeWithoutResult(status -> runMaintenance());
+        }
+    }
+
+    private void runMaintenance() {
         LocalDateTime now = LocalDateTime.now();
         int expiredArchived = archivedSessionRepository.deleteByExpiresAtBefore(now);
         int expiredActive = sessionRepository.deleteByExpiresAtBefore(now);

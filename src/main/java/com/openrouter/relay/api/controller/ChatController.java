@@ -21,6 +21,7 @@ import com.openrouter.relay.scheduler.ModelScheduler;
 import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import com.openrouter.relay.scheduler.strategy.SchedulingHints;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator.UpstreamEventListener;
 import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionConversationManager.SessionTurn;
@@ -28,6 +29,7 @@ import com.openrouter.relay.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -78,11 +80,27 @@ public class ChatController {
                           ModelSwitchOrchestrator switchOrchestrator,
                           StreamModelSwitchOrchestrator streamSwitchOrchestrator,
                           UpstreamRequestGate upstreamRequestGate) {
+        this(modelRouter, modelScheduler, modelRegistry, providerAdapter, quotaLedger, metrics,
+                switchOrchestrator, streamSwitchOrchestrator, upstreamRequestGate,
+                new SessionConversationManager(sessionStore));
+    }
+
+    @Autowired
+    public ChatController(ModelRouter modelRouter,
+                          ModelScheduler modelScheduler,
+                          ModelRegistry modelRegistry,
+                          ProviderAdapter providerAdapter,
+                          QuotaLedger quotaLedger,
+                          RelayMetrics metrics,
+                          ModelSwitchOrchestrator switchOrchestrator,
+                          StreamModelSwitchOrchestrator streamSwitchOrchestrator,
+                          UpstreamRequestGate upstreamRequestGate,
+                          SessionConversationManager sessionConversationManager) {
         this.modelRouter = modelRouter;
         this.modelScheduler = modelScheduler;
         this.modelRegistry = modelRegistry;
         this.providerAdapter = providerAdapter;
-        this.sessionConversationManager = new SessionConversationManager(sessionStore);
+        this.sessionConversationManager = sessionConversationManager;
         this.quotaLedger = quotaLedger;
         this.metrics = metrics;
         this.switchOrchestrator = switchOrchestrator;
@@ -110,12 +128,16 @@ public class ChatController {
             try {
                 return handleStream(request, apiKey, user, turn);
             } catch (RuntimeException exception) {
+                metrics.recordChat(requestLabel(request), false);
                 turn.close();
                 throw exception;
             }
         }
         try {
             return handleNonStream(request, apiKey, user, turn);
+        } catch (RuntimeException exception) {
+            metrics.recordChat(requestLabel(request), false);
+            throw exception;
         } finally {
             turn.close();
         }
@@ -163,14 +185,20 @@ public class ChatController {
         List<Message> preview = contextTrimmer.trim(request.getMessages(), maxPoolContext(modality),
                 sessionMaxMessages, recentMessages);
         int tokenEstimate = estimateTokens(preview);
-        ModelInfo model = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate,
-                parsePriority(request.getPriority()), parseWeight(request.getWeight()));
-        List<ModelInfo> candidates = orderedCandidates(modality, model);
+        int priorityLimit = modelScheduler.effectivePriority(apiKey.getId(), request.getPriority());
+        SchedulingHints hints = new SchedulingHints(
+                request.getTools() != null && !request.getTools().isEmpty(),
+                Boolean.TRUE.equals(request.getStream()),
+                request.getMaxTokens());
+        ModelInfo model = modelScheduler.chooseForRequest(modality, apiKey.getId(), tokenEstimate,
+                request.getPriority(), request.getWeight(), hints);
+        List<ModelInfo> candidates = orderedCandidates(modality, model, priorityLimit);
 
         ChatResponse response;
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
         try {
-            response = switchOrchestrator.execute(request, candidates, request.getSessionId());
+            response = switchOrchestrator.execute(request, candidates, request.getSessionId(),
+                    apiKey.getId(), user.getId());
         } finally {
             closeSlot(upstreamSlot);
         }
@@ -197,9 +225,14 @@ public class ChatController {
         List<Message> preview = contextTrimmer.trim(request.getMessages(), maxPoolContext(modality),
                 sessionMaxMessages, recentMessages);
         int tokenEstimate = estimateTokens(preview);
-        ModelInfo scheduled = modelScheduler.choose(modality, apiKey.getId(), tokenEstimate,
-                parsePriority(request.getPriority()), parseWeight(request.getWeight()));
-        List<ModelInfo> candidates = orderedCandidates(modality, scheduled);
+        int priorityLimit = modelScheduler.effectivePriority(apiKey.getId(), request.getPriority());
+        SchedulingHints hints = new SchedulingHints(
+                request.getTools() != null && !request.getTools().isEmpty(),
+                Boolean.TRUE.equals(request.getStream()),
+                request.getMaxTokens());
+        ModelInfo scheduled = modelScheduler.chooseForRequest(modality, apiKey.getId(), tokenEstimate,
+                request.getPriority(), request.getWeight(), hints);
+        List<ModelInfo> candidates = orderedCandidates(modality, scheduled, priorityLimit);
 
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
         RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
@@ -207,7 +240,7 @@ public class ChatController {
         try {
             turn.persistUserMessages(scheduled.getId());
             emitter = streamSwitchOrchestrator.execute(request, candidates, turn.sessionId(), modality, false,
-                    streamTimeoutMillis, listener);
+                    streamTimeoutMillis, listener, apiKey.getId(), user.getId());
         } catch (RuntimeException exception) {
             listener.closeUpstreamSlot();
             throw exception;
@@ -253,9 +286,11 @@ public class ChatController {
         request.setModality("text");
         request.setModel("auto");
 
+        int priorityLimit = modelScheduler.effectivePriority(apiKey.getId(), request.getPriority());
         List<ModelInfo> highCandidates = modelRegistry.listByPool("text").stream()
                 .filter(ModelInfo::isEnabled)
                 .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
+                .filter(item -> withinPriority(item, priorityLimit))
                 .toList();
         String initialModel = highCandidates.isEmpty() ? "" : highCandidates.get(0).getId();
 
@@ -265,7 +300,7 @@ public class ChatController {
         try {
             turn.persistUserMessages(initialModel);
             emitter = streamSwitchOrchestrator.execute(request, highCandidates, turn.sessionId(), "text", true,
-                    streamTimeoutMillis, listener);
+                    streamTimeoutMillis, listener, apiKey.getId(), user.getId());
         } catch (RuntimeException exception) {
             listener.closeUpstreamSlot();
             throw exception;
@@ -313,7 +348,7 @@ public class ChatController {
         return translated;
     }
 
-    private List<ModelInfo> orderedCandidates(String modality, ModelInfo preferred) {
+    private List<ModelInfo> orderedCandidates(String modality, ModelInfo preferred, int priorityLimit) {
         List<ModelInfo> candidates = new ArrayList<>();
         if (preferred != null && preferred.isEnabled()) {
             candidates.add(preferred);
@@ -321,9 +356,21 @@ public class ChatController {
         modelRegistry.listByPool(modality).stream()
                 .filter(ModelInfo::isEnabled)
                 .filter(item -> item.getHealthScore() != null && item.getHealthScore() >= 0)
+                .filter(item -> withinPriority(item, priorityLimit))
                 .filter(item -> preferred == null || !Objects.equals(item.getId(), preferred.getId()))
                 .forEach(candidates::add);
         return candidates;
+    }
+
+    private boolean withinPriority(ModelInfo model, int priorityLimit) {
+        if (model.getPriority() == null) {
+            return true;
+        }
+        try {
+            return Integer.parseInt(model.getPriority()) <= priorityLimit;
+        } catch (NumberFormatException exception) {
+            return true;
+        }
     }
 
     private List<ModelInfo> chooseVisionTranslatorCandidates(String apiKeyId, List<Message> messages) {
@@ -361,7 +408,19 @@ public class ChatController {
     }
 
     private void completeTurn(SessionTurn turn, ChatResponse response) {
-        turn.complete(actualModelId(response), assistantMessage(response));
+        String modelId = actualModelId(response);
+        String upstreamModel = actualUpstreamModel(response, modelId);
+        if (response.getChoices() != null && !response.getChoices().isEmpty()
+                && response.getChoices().get(0).getMessage() != null) {
+            Message responseMessage = response.getChoices().get(0).getMessage();
+            responseMessage.setModel(modelId);
+            responseMessage.setUpstreamModel(upstreamModel);
+        }
+        turn.complete(modelId, assistantMessage(response, modelId, upstreamModel));
+    }
+
+    private String requestLabel(ChatRequest request) {
+        return request.getModel() == null || request.getModel().isBlank() ? "auto" : request.getModel();
     }
 
     private String actualModelId(ChatResponse response) {
@@ -372,7 +431,15 @@ public class ChatController {
         return response.getModel();
     }
 
-    private Message assistantMessage(ChatResponse response) {
+    private String actualUpstreamModel(ChatResponse response, String fallbackModel) {
+        if (response.getXRelay() != null && response.getXRelay().getUpstreamModel() != null
+                && !response.getXRelay().getUpstreamModel().isBlank()) {
+            return response.getXRelay().getUpstreamModel();
+        }
+        return fallbackModel;
+    }
+
+    private Message assistantMessage(ChatResponse response, String modelId, String upstreamModel) {
         if (response.getChoices() != null && !response.getChoices().isEmpty()
                 && response.getChoices().get(0).getMessage() != null) {
             Message source = response.getChoices().get(0).getMessage();
@@ -380,7 +447,9 @@ public class ChatController {
                     .role(source.getRole() == null || source.getRole().isBlank() ? "assistant" : source.getRole())
                     .content(source.getContent())
                     .name(source.getName())
-                    .toolCallId(source.getToolCallId());
+                    .toolCallId(source.getToolCallId())
+                    .model(modelId)
+                    .upstreamModel(upstreamModel);
             if (source.getContentParts() != null) {
                 builder.contentParts(new ArrayList<>(source.getContentParts()));
             }
@@ -395,13 +464,14 @@ public class ChatController {
             }
             return message;
         }
-        return Message.builder().role("assistant").content("[无正文]").build();
+        return Message.builder().role("assistant").content("[无正文]")
+                    .model(modelId).upstreamModel(upstreamModel).build();
     }
 
     private void recordUsage(ApiKeyEntity apiKey, String modelId, ChatResponse response) {
         if (response.getUsage() != null) {
             quotaLedger.record(apiKey.getId(), modelId, response.getUsage().getTotalTokens());
-            response.getXRelay().setQuotaUsed(quotaLedger.used(apiKey.getId(), modelId));
+            response.getXRelay().setQuotaUsed(quotaLedger.used(apiKey.getId()));
             response.getXRelay().setQuotaLimit(quotaLedger.limit(apiKey.getId(), modelId));
         }
         metrics.recordChat(response.getModel(), true);
@@ -420,13 +490,6 @@ public class ChatController {
                 .orElse(null);
     }
 
-    private int parsePriority(Integer priority) {
-        return priority == null ? 0 : Math.max(0, priority);
-    }
-
-    private double parseWeight(Double weight) {
-        return weight == null ? 1.0D : Math.max(0.1D, weight);
-    }
 
     private int estimateTokens(List<Message> messages) {
         return messages.stream()
@@ -504,12 +567,13 @@ public class ChatController {
             }
             quotaLedger.record(apiKey.getId(), modelId, usage.getTotalTokens());
             return new StreamModelSwitchOrchestrator.QuotaSnapshot(
-                    quotaLedger.used(apiKey.getId(), modelId),
+                    quotaLedger.used(apiKey.getId()),
                     quotaLedger.limit(apiKey.getId(), modelId));
         }
 
         @Override
-        public void finish(String sessionId, String modelId, StreamChunk.Usage usage, String content) {
+        public void finish(String sessionId, String modelId, String upstreamModel,
+                           StreamChunk.Usage usage, String content) {
             try {
                 if (modelId == null) {
                     return;
@@ -521,6 +585,8 @@ public class ChatController {
                 turn.complete(modelId, Message.builder()
                         .role("assistant")
                         .content(assistantContent)
+                        .model(modelId)
+                        .upstreamModel(upstreamModel != null && !upstreamModel.isBlank() ? upstreamModel : modelId)
                         .build());
             } finally {
                 closeUpstreamSlot();

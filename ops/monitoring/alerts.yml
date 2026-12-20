@@ -1,0 +1,101 @@
+groups:
+  - name: openrouter-relay
+    rules:
+      - alert: RelayUpstreamQueueRejectionRateHigh
+        expr: |
+          sum(rate(relay_upstream_queue_rejected_total[5m]))
+          /
+          clamp_min(
+            sum(rate(relay_upstream_attempts_total[5m]))
+            + sum(rate(relay_upstream_queue_rejected_total[5m])),
+            1e-9
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "上游并发队列拒绝率超过 5%"
+          description: "最近 5 分钟队列拒绝率过高，请检查 upstream-concurrency.max-requests、上游限流或实例负载。"
+
+      - alert: RelayEntryRateLimitRateHigh
+        expr: |
+          sum(rate(relay_rate_limited_total[5m]))
+          /
+          clamp_min(sum(rate(relay_entry_requests_total[5m])), 1e-9) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "入口限流命中率超过 10%"
+          description: "最近 5 分钟入口 429 命中率偏高，请检查 rate-limit.ip-rpm 与调用方流量。"
+
+      - alert: RelayUpstream429RateHigh
+        expr: |
+          sum(rate(relay_model_rate_limit_cooldown_total[5m]))
+          /
+          clamp_min(sum(rate(relay_upstream_attempts_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "上游 429 冷却率超过 5%"
+          description: "最近 5 分钟上游 429 触发比例偏高，请检查免费 RPM、出口 IP 与模型冷却状态。"
+
+      - alert: RelayModelSwitchRateHigh
+        expr: |
+          sum(rate(relay_model_switches_total[5m]))
+          /
+          clamp_min(sum(rate(relay_chat_requests_total[5m])), 1e-9) > 0.50
+        for: 5m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "模型切换率超过 50%"
+          description: "最近 5 分钟多数请求发生模型切换，请检查主选模型健康和区域可用性。"
+
+      - alert: RelayUpstreamErrorRateHigh
+        expr: |
+          sum(rate(relay_upstream_attempts_total{result="false"}[5m]))
+          /
+          clamp_min(sum(rate(relay_upstream_attempts_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: openrouter-relay
+        annotations:
+          summary: "上游错误率超过 5%"
+          description: "最近 5 分钟上游请求失败率超过阈值，请检查 OpenRouter 状态与出口网络。"
+
+      - alert: RelayUpstreamQueueSaturated
+        expr: sum(relay_upstream_queue_active) >= 4
+        for: 2m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "全实例上游并发槽位持续占满"
+          description: "共享上游并发槽位持续达到上限，新请求可能进入排队或返回 503。"
+
+      - alert: RelayInstanceDown
+        expr: up{job="openrouter-relay"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: openrouter-relay
+        annotations:
+          summary: "OpenRouter Relay 实例不可抓取"
+          description: "Prometheus 连续 2 分钟无法抓取实例指标，请检查进程和 /actuator/prometheus。"
+
+      - alert: RelayApplicationAlertActive
+        expr: relay_alert_active == 1
+        for: 1m
+        labels:
+          severity: warning
+          service: openrouter-relay
+        annotations:
+          summary: "应用内告警激活"
+          description: "实例 {{ $labels.instance }} 的应用内阈值评估器报告 {{ $labels.alert }} 告警处于激活状态。"

@@ -31,6 +31,13 @@ public class ModelRegistry {
                 .toList();
     }
 
+    public List<ModelInfo> listAll() {
+        return modelRepository.findAll().stream()
+                .map(this::toModelInfo)
+                .sorted(Comparator.comparingInt(info -> parsePriority(info.getPriority())))
+                .toList();
+    }
+
     public List<ModelInfo> listByPool(String pool) {
         return listEnabled().stream()
                 .filter(model -> pool.equalsIgnoreCase(model.getModality()))
@@ -65,6 +72,23 @@ public class ModelRegistry {
         });
     }
 
+    public Optional<ModelInfo> updateEnabled(String id, boolean enabled) {
+        return modelRepository.findById(id).map(model -> {
+            model.setEnabled(enabled);
+            model.setUpdatedAt(LocalDateTime.now());
+            return toModelInfo(modelRepository.save(model));
+        });
+    }
+
+    public Optional<ModelInfo> updatePriority(String id, int priority) {
+        int normalized = Math.max(0, Math.min(99, priority));
+        return modelRepository.findById(id).map(model -> {
+            model.setPriority(String.valueOf(normalized));
+            model.setUpdatedAt(LocalDateTime.now());
+            return toModelInfo(modelRepository.save(model));
+        });
+    }
+
     public void replaceAll(List<ModelInfo> models) {
         List<EntityModel> existing = modelRepository.findAll();
         modelRepository.deleteAll();
@@ -83,6 +107,8 @@ public class ModelRegistry {
                 .id(entity.getId())
                 .name(entity.getName())
                 .contextLength(entity.getContextLength())
+                .inputCost(entity.getInputCost())
+                .outputCost(entity.getOutputCost())
                 .reasoning(entity.isReasoning())
                 .tools(entity.isTools())
                 .modality(entity.getModality())
@@ -110,6 +136,10 @@ public class ModelRegistry {
         entity.setId(model.getId());
         entity.setName(model.getName());
         entity.setContextLength(model.getContextLength());
+        entity.setInputCost(model.getInputCost() != null ? model.getInputCost()
+                : previous == null ? 0.0D : previous.getInputCost());
+        entity.setOutputCost(model.getOutputCost() != null ? model.getOutputCost()
+                : previous == null ? 0.0D : previous.getOutputCost());
         entity.setReasoning(Boolean.TRUE.equals(model.getReasoning()));
         entity.setTools(Boolean.TRUE.equals(model.getTools()));
         entity.setModality(model.getModality());

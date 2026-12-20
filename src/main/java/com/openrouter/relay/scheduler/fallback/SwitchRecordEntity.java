@@ -17,7 +17,10 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "model_switches", indexes = {
         @Index(name = "idx_model_switches_time", columnList = "switch_time"),
-        @Index(name = "idx_model_switches_session", columnList = "session_id")
+        @Index(name = "idx_model_switches_session", columnList = "session_id"),
+        @Index(name = "idx_model_switches_user", columnList = "user_id"),
+        @Index(name = "idx_model_switches_api_key", columnList = "api_key_id"),
+        @Index(name = "idx_model_switches_reason", columnList = "reason")
 })
 public class SwitchRecordEntity {
 
@@ -42,4 +45,25 @@ public class SwitchRecordEntity {
 
     @Column(name = "status", length = 32)
     private String status;
+
+    @Column(name = "user_id", length = 64)
+    private String userId;
+
+    @Column(name = "api_key_id", length = 64)
+    private String apiKeyId;
+
+    @Column(name = "upstream_status")
+    private Integer upstreamStatus;
+
+    @Column(name = "error_type", length = 64)
+    private String errorType;
+
+    @Column(name = "error_message", length = 512)
+    private String errorMessage;
+
+    @Column(name = "backoff_millis")
+    private Long backoffMillis;
+
+    @Column(name = "retry_count")
+    private Long retryCount;
 }

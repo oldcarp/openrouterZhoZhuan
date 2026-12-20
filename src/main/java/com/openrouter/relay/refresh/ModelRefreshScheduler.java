@@ -1,5 +1,6 @@
 package com.openrouter.relay.refresh;
 
+import com.openrouter.relay.exception.ApiException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -14,7 +15,15 @@ public class ModelRefreshScheduler {
 
     @Scheduled(cron = "${relay.refresh.cron:0 0 4 * * ?}")
     public void refreshDaily() {
-        log.info("开始执行每日模型刷新");
-        refresher.refresh();
+        try {
+            log.info("开始执行每日模型刷新");
+            refresher.refresh();
+        } catch (ApiException exception) {
+            if (exception.getStatus().value() == 409) {
+                log.info("其他实例正在刷新模型，本实例跳过");
+                return;
+            }
+            throw exception;
+        }
     }
 }

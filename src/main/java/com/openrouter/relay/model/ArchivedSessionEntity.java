@@ -16,7 +16,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "archived_sessions", indexes = {
         @Index(name = "idx_archived_sessions_user_updated", columnList = "user_id,updated_at"),
-        @Index(name = "idx_archived_sessions_expires", columnList = "expires_at")
+        @Index(name = "idx_archived_sessions_expires", columnList = "expires_at"),
+        @Index(name = "idx_archived_sessions_archived_at", columnList = "archived_at")
 })
 public class ArchivedSessionEntity {
 

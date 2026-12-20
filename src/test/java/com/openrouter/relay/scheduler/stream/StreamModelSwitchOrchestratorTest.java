@@ -2,15 +2,18 @@ package com.openrouter.relay.scheduler.stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
+import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.Message;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
+import com.openrouter.relay.scheduler.fallback.SwitchRecord;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
@@ -18,7 +21,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -64,14 +67,54 @@ class StreamModelSwitchOrchestratorTest {
     }
 
     @Test
-    void recordsSwitchWhenSecondModelProducesFirstData() {
+    void recordsDetailedSwitchWhenSecondModelProducesFirstData() {
         RecordingAdapter adapter = new RecordingAdapter();
         adapter.firstDeltaCall = 2;
         SwitchRecorder recorder = mock(SwitchRecorder.class);
         orchestrator(adapter, recorder).execute(request(), List.of(model("a"), model("b")),
-                "s-1", "text", false, 0L, null);
+                "s-1", "text", false, 0L, null, "key-1", "user-1");
         awaitCalls(adapter, 2);
-        verify(recorder, timeout(2_000)).record(eq("s-1"), eq("a"), eq("b"), eq("upstream_failure"));
+
+        ArgumentCaptor<SwitchRecord> captor = ArgumentCaptor.forClass(SwitchRecord.class);
+        verify(recorder, timeout(2_000)).record(captor.capture());
+        SwitchRecord record = captor.getValue();
+        assertEquals("s-1", record.sessionId());
+        assertEquals("a", record.fromModel());
+        assertEquals("b", record.toModel());
+        assertEquals("upstream_failure", record.reason());
+        assertEquals("upstream_error", record.errorType());
+        assertEquals(502, record.upstreamStatus());
+        assertEquals("上游未返回有效流式数据", record.errorMessage());
+        assertEquals("key-1", record.apiKeyId());
+        assertEquals("user-1", record.userId());
+        assertEquals(0, record.retryCount());
+    }
+
+    @Test
+    void recordsRateLimitReasonBackoffAndCallerForStream() {
+        RecordingAdapter adapter = new RecordingAdapter();
+        adapter.firstDeltaCall = 3;
+        adapter.failingModelId = "a";
+        adapter.failure = ApiException.rateLimited("stream limited", 5L);
+        SwitchRecorder recorder = mock(SwitchRecorder.class);
+        StreamModelSwitchOrchestrator orchestrator = new StreamModelSwitchOrchestrator(
+                adapter, mock(ModelRegistry.class), new RelayMetrics(new SimpleMeterRegistry()),
+                recorder, new ObjectMapper());
+        orchestrator.execute(request(), List.of(model("a"), model("b")),
+                "s-rate", "text", false, 0L, null, "key-2", "user-2");
+        awaitCalls(adapter, 3);
+
+        ArgumentCaptor<SwitchRecord> captor = ArgumentCaptor.forClass(SwitchRecord.class);
+        verify(recorder, timeout(2_000)).record(captor.capture());
+        SwitchRecord record = captor.getValue();
+        assertEquals("rate_limit", record.reason());
+        assertEquals(429, record.upstreamStatus());
+        assertEquals("rate_limited", record.errorType());
+        assertEquals("stream limited", record.errorMessage());
+        assertEquals(5L, record.backoffMillis());
+        assertEquals(1, record.retryCount());
+        assertEquals("key-2", record.apiKeyId());
+        assertEquals("user-2", record.userId());
     }
 
     private StreamModelSwitchOrchestrator orchestrator(RecordingAdapter adapter) {
@@ -114,6 +157,8 @@ class StreamModelSwitchOrchestratorTest {
         private final AtomicInteger streamCalls = new AtomicInteger();
         private final List<List<Message>> requests = new ArrayList<>();
         private int firstDeltaCall;
+        private String failingModelId;
+        private ApiException failure;
 
         @Override
         public com.openrouter.relay.model.ChatResponse chat(ModelInfo model, ChatRequest request) {
@@ -123,9 +168,12 @@ class StreamModelSwitchOrchestratorTest {
         @Override
         public SseEmitter stream(ModelInfo model, ChatRequest request,
                                  StreamModelSwitchOrchestrator.UpstreamEventListener listener) {
-            streamCalls.incrementAndGet();
+            int call = streamCalls.incrementAndGet();
             requests.add(new ArrayList<>(request.getMessages()));
-            if (firstDeltaCall > 0 && streamCalls.get() == firstDeltaCall) {
+            if (model.getId().equals(failingModelId) && failure != null) {
+                throw failure;
+            }
+            if (firstDeltaCall > 0 && call == firstDeltaCall) {
                 try {
                     listener.onRawData("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}");
                 } catch (Exception ignored) {

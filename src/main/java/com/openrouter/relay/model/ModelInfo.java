@@ -16,6 +16,8 @@ public class ModelInfo {
     private String id;
     private String name;
     private Long contextLength;
+    private Double inputCost;
+    private Double outputCost;
     private Boolean reasoning;
     private Boolean tools;
     private String modality;

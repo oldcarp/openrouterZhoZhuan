@@ -2,14 +2,17 @@ package com.openrouter.relay.refresh;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openrouter.relay.coordination.DistributedJobGuard;
+import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.error.UpstreamError;
 import com.openrouter.relay.error.UpstreamErrorClassifier;
+import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.DefaultModelCatalog;
 import com.openrouter.relay.model.ModelCategory;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
-import com.openrouter.relay.model.TierAssigner;
 import com.openrouter.relay.model.ModelSnapshot;
+import com.openrouter.relay.model.TierAssigner;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -40,6 +43,7 @@ public class ModelSnapshotRefresher {
     private final String baseUrl;
     private final String apiKey;
     private final boolean enabled;
+    private final DistributedJobGuard jobGuard;
 
     public ModelSnapshotRefresher(OkHttpClient httpClient,
                                   ObjectMapper objectMapper,
@@ -48,6 +52,17 @@ public class ModelSnapshotRefresher {
                                   @Value("${relay.upstream.base-url:https://openrouter.ai/api/v1}") String baseUrl,
                                   @Value("${relay.upstream.api-key:}") String apiKey,
                                   @Value("${relay.refresh.enabled:true}") boolean enabled) {
+        this(httpClient, objectMapper, modelRegistry, snapshotStore, baseUrl, apiKey, enabled, null);
+    }
+
+    public ModelSnapshotRefresher(OkHttpClient httpClient,
+                                  ObjectMapper objectMapper,
+                                  ModelRegistry modelRegistry,
+                                  ModelSnapshotStore snapshotStore,
+                                  String baseUrl,
+                                  String apiKey,
+                                  boolean enabled,
+                                  DistributedJobGuard jobGuard) {
         this.httpClient = httpClient;
         this.objectMapper = objectMapper;
         this.modelRegistry = modelRegistry;
@@ -55,9 +70,21 @@ public class ModelSnapshotRefresher {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
         this.enabled = enabled;
+        this.jobGuard = jobGuard;
     }
 
     public ModelSnapshot refresh() {
+        if (jobGuard == null) {
+            return doRefresh();
+        }
+        LeaseLockManager.Lease lease = jobGuard.tryAcquire("model-refresh")
+                .orElseThrow(() -> ApiException.conflict("模型刷新任务正在执行"));
+        try (lease) {
+            return doRefresh();
+        }
+    }
+
+    private ModelSnapshot doRefresh() {
         List<ModelInfo> models = fetchRemoteSafely();
         applyTier(models);
         LocalDateTime now = LocalDateTime.now();
@@ -122,6 +149,7 @@ public class ModelSnapshotRefresher {
     private ModelInfo toModelInfo(JsonNode node) {
         String id = node.path("id").asText();
         JsonNode architecture = node.path("architecture");
+        JsonNode pricing = node.path("pricing");
         List<String> modalities = readStringArray(architecture.path("input_modalities"));
         List<String> parameters = readStringArray(node.path("supported_parameters"));
         String modality = modalities.contains("text") && modalities.stream().anyMatch(item -> !item.equals("text"))
@@ -134,6 +162,8 @@ public class ModelSnapshotRefresher {
                 .id(id)
                 .name(node.path("name").asText(id))
                 .contextLength(node.path("context_length").asLong(0L))
+                .inputCost(pricing.path("prompt").asDouble(0.0D))
+                .outputCost(pricing.path("completion").asDouble(0.0D))
                 .reasoning(reasoning)
                 .tools(tools)
                 .modality(modality)

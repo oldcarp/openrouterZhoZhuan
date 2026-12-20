@@ -5,15 +5,20 @@ import com.openrouter.relay.model.ApiKeyEntity;
 import com.openrouter.relay.model.UserEntity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AuthServiceTest {
@@ -51,6 +56,61 @@ class AuthServiceTest {
         assertThat(authenticated.getUser().getUsername()).isEqualTo("alice");
     }
 
+    @Test
+    void configuredAdminUsernameReceivesAdminRoleAndDefaultTenant() {
+        AtomicReference<UserEntity> savedUser = new AtomicReference<>();
+        when(userRepository.existsByUsernameIgnoreCase(any())).thenReturn(false);
+        when(userRepository.existsByEmailIgnoreCase(any())).thenReturn(false);
+        when(userRepository.save(any(UserEntity.class))).thenAnswer(invocation -> {
+            UserEntity user = invocation.getArgument(0);
+            savedUser.set(user);
+            return user;
+        });
+        when(userRepository.findById(any())).thenAnswer(invocation -> Optional.ofNullable(savedUser.get()));
+        when(apiKeyRepository.save(any(ApiKeyEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AuthService adminService = new AuthService(userRepository, apiKeyRepository, passwordEncoder, "root");
+
+        adminService.register("root", "root@example.com", "password123");
+
+        assertThat(savedUser.get().getRole()).isEqualTo("ADMIN");
+        assertThat(savedUser.get().getTenantId()).isEqualTo("default");
+    }
+    @Test
+    void rejectsExpiredApiKeyDuringAuthentication() {
+        ApiKeyEntity expired = new ApiKeyEntity();
+        expired.setId("key-expired");
+        expired.setUserId("user-1");
+        expired.setEnabled(true);
+        expired.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        when(apiKeyRepository.findByKeyHash(any())).thenReturn(Optional.of(expired));
+
+        assertThatThrownBy(() -> authService.authenticate("Bearer expired-token"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("过期")
+                .satisfies(error -> assertThat(((ApiException) error).getStatus().value()).isEqualTo(401));
+    }
+
+    @Test
+    void issuesKeyWithExpiryAndRateLimitConfiguration() {
+        when(userRepository.findById("user-1")).thenReturn(Optional.of(user("user-1", "alice")));
+        when(apiKeyRepository.save(any(ApiKeyEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        LocalDateTime expiry = LocalDateTime.now().plusDays(2).withNano(0);
+
+        AuthResult result = authService.issueKey("user-1", "ops", expiry, 12);
+
+        ArgumentCaptor<ApiKeyEntity> captor = ArgumentCaptor.forClass(ApiKeyEntity.class);
+        verify(apiKeyRepository).save(captor.capture());
+        assertThat(result.getToken()).startsWith("ork_");
+        assertThat(captor.getValue().getExpiresAt()).isEqualTo(expiry);
+        assertThat(captor.getValue().getRateLimitRpm()).isEqualTo(12);
+    }
+
+    @Test
+    void rejectsPastExpiryWhenIssuingKey() {
+        assertThatThrownBy(() -> authService.issueKey("user-1", "past",
+                LocalDateTime.now().minusMinutes(1), 0))
+                .isInstanceOf(ApiException.class);
+    }
     @Test
     void loginRejectsWrongPassword() {
         when(userRepository.findByUsernameIgnoreCase("bob")).thenReturn(Optional.of(user("user-2", "bob")));

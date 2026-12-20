@@ -31,6 +31,9 @@ public class UserEntity {
     @Column(nullable = false, length = 32)
     private String role = "USER";
 
+    @Column(name = "tenant_id", length = 128)
+    private String tenantId = "default";
+
     private boolean enabled = true;
     private LocalDateTime createdAt;
     private LocalDateTime lastLoginAt;

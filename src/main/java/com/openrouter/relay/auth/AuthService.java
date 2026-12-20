@@ -3,7 +3,6 @@ package com.openrouter.relay.auth;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.ApiKeyEntity;
 import com.openrouter.relay.model.UserEntity;
-import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,7 +16,6 @@ import java.util.HexFormat;
 import java.util.Optional;
 
 @Service
-@RequiredArgsConstructor
 public class AuthService {
 
     private static final String KEY_PREFIX = "ork_";
@@ -26,6 +24,23 @@ public class AuthService {
     private final UserRepository userRepository;
     private final ApiKeyRepository apiKeyRepository;
     private final PasswordEncoder passwordEncoder;
+    private final String adminUsername;
+
+    public AuthService(UserRepository userRepository,
+                       ApiKeyRepository apiKeyRepository,
+                       PasswordEncoder passwordEncoder) {
+        this(userRepository, apiKeyRepository, passwordEncoder, "");
+    }
+
+    public AuthService(UserRepository userRepository,
+                       ApiKeyRepository apiKeyRepository,
+                       PasswordEncoder passwordEncoder,
+                       String adminUsername) {
+        this.userRepository = userRepository;
+        this.apiKeyRepository = apiKeyRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.adminUsername = adminUsername == null ? "" : adminUsername.trim();
+    }
 
     @Transactional
     public AuthResult register(String username, String email, String rawPassword) {
@@ -37,6 +52,8 @@ public class AuthService {
         user.setUsername(username);
         user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(rawPassword));
+        user.setRole(isBootstrapAdmin(username) ? "ADMIN" : "USER");
+        user.setTenantId("default");
         user.setCreatedAt(LocalDateTime.now());
         userRepository.save(user);
         return issueKey(user, "默认密钥");
@@ -56,9 +73,21 @@ public class AuthService {
 
     @Transactional
     public AuthResult issueKey(String userId, String name) {
+        return issueKey(userId, name, null, 0);
+    }
+
+    @Transactional
+    public AuthResult issueKey(String userId, String name, LocalDateTime expiresAt, Integer rateLimitRpm) {
+        if (expiresAt != null && !expiresAt.isAfter(LocalDateTime.now())) {
+            throw ApiException.badRequest("API Key 过期时间必须晚于当前时间");
+        }
+        int normalizedRateLimit = rateLimitRpm == null ? 0 : rateLimitRpm;
+        if (normalizedRateLimit < 0 || normalizedRateLimit > 100_000) {
+            throw ApiException.badRequest("API Key 请求频率限制必须在 0 到 100000 之间");
+        }
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> ApiException.notFound("用户不存在"));
-        return issueKey(user, name);
+        return issueKey(user, name, expiresAt, normalizedRateLimit);
     }
 
     public AuthenticatedKey authenticate(String bearerKey) {
@@ -70,6 +99,9 @@ public class AuthService {
                 .orElseThrow(() -> ApiException.unauthorized("API Key 无效"));
         if (!key.isEnabled()) {
             throw ApiException.unauthorized("API Key 已停用");
+        }
+        if (key.getExpiresAt() != null && !key.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw ApiException.unauthorized("API Key 已过期");
         }
         key.setLastUsedAt(LocalDateTime.now());
         apiKeyRepository.save(key);
@@ -87,6 +119,10 @@ public class AuthService {
     }
 
     private AuthResult issueKey(UserEntity user, String name) {
+        return issueKey(user, name, null, 0);
+    }
+
+    private AuthResult issueKey(UserEntity user, String name, LocalDateTime expiresAt, int rateLimitRpm) {
         String plainKey = KEY_PREFIX + randomToken(32);
         ApiKeyEntity apiKey = new ApiKeyEntity();
         apiKey.setId(randomId());
@@ -95,8 +131,19 @@ public class AuthService {
         apiKey.setUserId(user.getId());
         apiKey.setName(name);
         apiKey.setCreatedAt(LocalDateTime.now());
+        apiKey.setExpiresAt(expiresAt);
+        apiKey.setRateLimitRpm(rateLimitRpm);
         apiKeyRepository.save(apiKey);
-        return AuthResult.builder().userId(user.getId()).username(user.getUsername()).token(plainKey).build();
+        return AuthResult.builder()
+                .userId(user.getId())
+                .username(user.getUsername())
+                .apiKeyId(apiKey.getId())
+                .token(plainKey)
+                .build();
+    }
+
+    private boolean isBootstrapAdmin(String username) {
+        return !adminUsername.isBlank() && adminUsername.equalsIgnoreCase(username);
     }
 
     private String randomId() {
