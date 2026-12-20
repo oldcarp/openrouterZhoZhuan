@@ -1,6 +1,31 @@
 package com.openrouter.relay;
 
 import com.openrouter.relay.audit.ManagementAuditEntity;
+import com.openrouter.relay.capacity.CapacityAdvisorService;
+import com.openrouter.relay.capacity.CapacityHourlyReport;
+import com.openrouter.relay.capacity.CapacityHourlyService;
+import com.openrouter.relay.calibration.CalibrationExperimentEntity;
+import com.openrouter.relay.calibration.CalibrationExperimentEvaluation;
+import com.openrouter.relay.calibration.CalibrationExperimentObservationService;
+import com.openrouter.relay.calibration.CalibrationExperimentReport;
+import com.openrouter.relay.calibration.CalibrationExperimentRepository;
+import com.openrouter.relay.calibration.CalibrationExperimentService;
+import com.openrouter.relay.calibration.CalibrationExperimentSpec;
+import com.openrouter.relay.calibration.CalibrationReport;
+import com.openrouter.relay.calibration.ThresholdCalibrationService;
+import com.openrouter.relay.capacity.CapacityForecastReport;
+import com.openrouter.relay.capacity.CapacityForecastService;
+import com.openrouter.relay.capacity.CapacityReport;
+import com.openrouter.relay.governance.DataGovernanceExportService;
+import com.openrouter.relay.governance.DataGovernanceService;
+import com.openrouter.relay.governance.DataGovernanceTrendService;
+import com.openrouter.relay.governance.GovernanceTrendReport;
+import com.openrouter.relay.governance.GovernanceCleanupResult;
+import com.openrouter.relay.governance.GovernanceReport;
+import com.openrouter.relay.governance.GovernanceReportSnapshotEntity;
+import com.openrouter.relay.governance.GovernanceSnapshotPayload;
+import com.openrouter.relay.governance.GovernanceSnapshotService;
+import com.openrouter.relay.governance.GovernanceSnapshotVisualizer;
 import com.openrouter.relay.audit.ManagementAuditService;
 import com.openrouter.relay.auth.ApiKeyManagementService;
 import com.openrouter.relay.auth.AuthResult;
@@ -17,7 +42,12 @@ import com.openrouter.relay.model.ModelRepository;
 import com.openrouter.relay.model.Session;
 import com.openrouter.relay.model.SessionEntity;
 import com.openrouter.relay.model.SessionRepository;
+import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.UserEntity;
+import com.openrouter.relay.operations.OperationalEventService;
+import com.openrouter.relay.operations.OperationalEventSpec;
+import com.openrouter.relay.operations.OperationalEventSummary;
+import com.openrouter.relay.operations.OperationalMetricsService;
 import com.openrouter.relay.policy.EffectivePolicy;
 import com.openrouter.relay.policy.PolicyScope;
 import com.openrouter.relay.policy.PolicyService;
@@ -30,16 +60,28 @@ import com.openrouter.relay.scheduler.fallback.SwitchRecord;
 import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import com.openrouter.relay.scheduler.fallback.SwitchStatistics;
+import com.openrouter.relay.scheduler.rule.SchedulingRuleConfiguration;
+import com.openrouter.relay.scheduler.rule.SchedulingRuleService;
+import com.openrouter.relay.scheduler.rule.SchedulingRuleSpec;
+import com.openrouter.relay.scheduler.strategy.RequestType;
+import com.openrouter.relay.scheduler.strategy.ResolvedScoringRule;
+import com.openrouter.relay.scheduler.strategy.SchedulingContext;
 import com.openrouter.relay.session.SessionArchiveService;
 import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionRetentionScheduler;
 import com.openrouter.relay.session.SessionStore;
+import com.openrouter.relay.traffic.ModelTrafficProfile;
+import com.openrouter.relay.traffic.ModelTrafficStatsService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -112,7 +154,56 @@ class RelayApplicationTests {
     @Autowired
     private SwitchRecordRepository switchRecordRepository;
 
+    @Autowired
+    private SchedulingRuleService schedulingRuleService;
 
+    @Autowired
+    private ModelTrafficStatsService trafficStatsService;
+
+    @Autowired
+    private CapacityAdvisorService capacityAdvisorService;
+
+    @Autowired
+    private CapacityForecastService capacityForecastService;
+
+    @Autowired
+    private CapacityHourlyService capacityHourlyService;
+
+    @Autowired
+    private DataGovernanceService dataGovernanceService;
+
+    @Autowired
+    private DataGovernanceTrendService dataGovernanceTrendService;
+
+    @Autowired
+    private DataGovernanceExportService dataGovernanceExportService;
+
+    @Autowired
+    private GovernanceSnapshotService governanceSnapshotService;
+
+    @Autowired
+    private GovernanceSnapshotVisualizer governanceSnapshotVisualizer;
+
+    @Autowired
+    private RelayMetrics relayMetrics;
+
+    @Autowired
+    private OperationalMetricsService operationalMetricsService;
+
+    @Autowired
+    private OperationalEventService operationalEventService;
+
+    @Autowired
+    private ThresholdCalibrationService thresholdCalibrationService;
+
+    @Autowired
+    private CalibrationExperimentService calibrationExperimentService;
+
+    @Autowired
+    private CalibrationExperimentObservationService calibrationExperimentObservationService;
+
+    @Autowired
+    private CalibrationExperimentRepository calibrationExperimentRepository;
 
     @Test
     void contextLoadsAndModelRegistrySeedsDefaults() {
@@ -422,5 +513,245 @@ class RelayApplicationTests {
         assertThat(switchRecordRepository.findAll().stream()
                 .filter(entity -> userId.equals(entity.getUserId()))
                 .count()).isEqualTo(3);
+    }
+    @Test
+    void persistsSchedulingRuleOverrideAndResolvesCanaryWeights() {
+        SchedulingContext context = new SchedulingContext(
+                "text", "rule-key", 100, 0, 1.0D, 1_000, RequestType.STANDARD);
+        try {
+            SchedulingRuleConfiguration defaults = schedulingRuleService.get("health");
+            assertThat(defaults.overridden()).isFalse();
+            assertThat(defaults.baseWeight()).isEqualTo(2.0D);
+
+            schedulingRuleService.upsert("health",
+                    new SchedulingRuleSpec(4.5D, 8.5D, 100, true, "integration canary"));
+            SchedulingRuleConfiguration saved = schedulingRuleService.get("health");
+            assertThat(saved.overridden()).isTrue();
+            assertThat(saved.baseWeight()).isEqualTo(4.5D);
+            assertThat(saved.canaryWeight()).isEqualTo(8.5D);
+            assertThat(saved.canaryPercent()).isEqualTo(100);
+            ResolvedScoringRule resolved = schedulingRuleService.resolve("health", 2.0D, context);
+            assertThat(resolved.canaryApplied()).isTrue();
+            assertThat(resolved.baseWeight()).isEqualTo(4.5D);
+            assertThat(resolved.effectiveWeight()).isEqualTo(8.5D);
+            Integer rows = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM relay_scheduling_rules WHERE name = 'health'", Integer.class);
+            assertThat(rows).isEqualTo(1);
+
+            schedulingRuleService.upsert("health",
+                    new SchedulingRuleSpec(4.5D, 8.5D, 0, true, null));
+            ResolvedScoringRule baseline = schedulingRuleService.resolve("health", 2.0D, context);
+            assertThat(baseline.canaryApplied()).isFalse();
+            assertThat(baseline.effectiveWeight()).isEqualTo(4.5D);
+        } finally {
+            schedulingRuleService.reset("health");
+        }
+        assertThat(schedulingRuleService.get("health").overridden()).isFalse();
+    }
+
+    @Test
+    void persistsTrafficStatsAndBuildsCapacityReport() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String modelId = "traffic-model-" + suffix;
+        String apiKeyId = "traffic-key-" + suffix;
+
+        trafficStatsService.recordAttempt(modelId, true, 120L, null, null);
+        trafficStatsService.recordAttempt(modelId, false, 360L, "rate_limited", 429);
+        trafficStatsService.recordAttempt(modelId, true, 80L, null, null, "text", "TOOL_CALL");
+        trafficStatsService.recordAttempt(modelId, true, 90L, null, null, "text", "STANDARD");
+
+        ModelTrafficProfile profile = trafficStatsService.profile(modelId);
+        assertThat(profile.attempts()).isEqualTo(4);
+        assertThat(profile.successes()).isEqualTo(3);
+        assertThat(profile.failures()).isEqualTo(1);
+        assertThat(profile.rateLimited()).isEqualTo(1);
+        assertThat(profile.maxLatencyMillis()).isEqualTo(360);
+        Integer rows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM model_traffic_daily WHERE model_id = ?", Integer.class, modelId);
+        assertThat(rows).isEqualTo(1);
+
+        quotaLedger.record(apiKeyId, modelId, 250);
+        CapacityReport report = capacityAdvisorService.report(7);
+        CapacityReport.ModelCapacityProfile modelProfile = report.models().stream()
+                .filter(model -> modelId.equals(model.modelId()))
+                .findFirst().orElseThrow();
+        assertThat(modelProfile.attempts()).isEqualTo(4);
+        assertThat(modelProfile.rateLimited()).isEqualTo(1);
+        assertThat(modelProfile.usedTokens()).isEqualTo(250);
+        assertThat(modelProfile.quotaRequests()).isEqualTo(1);
+
+        CapacityForecastReport forecast = capacityForecastService.report(7, 3);
+        assertThat(forecast.historyAttempts()).isGreaterThanOrEqualTo(4);
+        assertThat(forecast.dailyForecast()).hasSize(3);
+        assertThat(forecast.breakdowns()).anySatisfy(item -> {
+            assertThat(item.pool()).isEqualTo("text");
+            assertThat(item.requestType()).isEqualTo("TOOL_CALL");
+        });
+    }
+
+    @Test
+    void exposesGovernanceReportAndDryRunAcrossRealTables() {
+        GovernanceReport report = dataGovernanceService.report();
+        assertThat(report.datasets()).extracting(GovernanceReport.DatasetSnapshot::dataset)
+                .containsExactly("audit", "switch", "traffic", "traffic_breakdown", "traffic_hourly",
+                        "quota", "operations_event", "operations_metrics", "archived_session",
+                        "governance_snapshot");
+        assertThat(report.datasets()).allSatisfy(dataset -> {
+            assertThat(dataset.tableName()).isNotBlank();
+            assertThat(dataset.totalRows()).isGreaterThanOrEqualTo(0);
+        });
+
+        GovernanceCleanupResult dryRun = dataGovernanceService.cleanup(true);
+        assertThat(dryRun.dryRun()).isTrue();
+        assertThat(dryRun.datasets()).hasSize(10)
+                .allSatisfy(dataset -> assertThat(dataset.deletedRows()).isZero());
+    }
+
+    @Test
+    void persistsOperationalSignalsAndBuildsCalibrationReport() {
+        long entryBefore = operationalMetricsService.summary(7).entryRequests();
+        relayMetrics.recordEntryRequest();
+        long entryAfter = operationalMetricsService.summary(7).entryRequests();
+        assertThat(entryAfter).isGreaterThan(entryBefore);
+
+        OperationalEventSummary eventsBefore = operationalEventService.summary(7);
+        operationalEventService.record(new OperationalEventSpec(
+                "inspection", "success", "integration-test", null, Map.of("probe", true)));
+        OperationalEventSummary eventsAfter = operationalEventService.summary(7);
+        assertThat(eventsAfter.total()).isGreaterThan(eventsBefore.total());
+
+        CalibrationReport report = thresholdCalibrationService.report(7);
+        assertThat(report.operationalMetrics().entryRequests()).isGreaterThanOrEqualTo(entryAfter);
+        assertThat(report.operationalEvents().total()).isGreaterThanOrEqualTo(eventsAfter.total());
+        assertThat(report.governanceDatasetCount()).isEqualTo(10);
+        assertThat(report.recommendations()).hasSizeGreaterThanOrEqualTo(9);
+        assertThat(report.recommendations())
+                .extracting(recommendation -> recommendation.parameter())
+                .contains("relay.alert.upstream-429-rate", "relay.alert.minimum-samples",
+                        "relay.upstream-concurrency.max-requests");
+    }
+
+    @Test
+    void buildsGovernanceTrendsAndStreamsPeriodExport() {
+        String modelId = "export-model-" + UUID.randomUUID().toString().substring(0, 8);
+        trafficStatsService.recordAttempt(modelId, true, 50L, null, null, "text", "STANDARD");
+
+        GovernanceTrendReport trend = dataGovernanceTrendService.report(7, 3);
+        assertThat(trend.currentPeriod()).hasSize(7);
+        assertThat(trend.previousPeriod()).hasSize(7);
+        assertThat(trend.comparisons()).hasSize(8);
+        assertThat(trend.retentionRecommendations()).hasSize(10);
+        assertThat(trend.capacityForecast().dailyForecast()).hasSize(3);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        long exported = dataGovernanceExportService.export("traffic_breakdown",
+                LocalDate.now(), LocalDate.now(), 1000, "jsonl", output);
+        assertThat(exported).isGreaterThanOrEqualTo(1);
+        assertThat(output.toString(StandardCharsets.UTF_8)).contains(modelId).contains("\"request_type\":\"STANDARD\"");
+    }
+
+    @Test
+    void createsGovernanceSnapshotRendersVisualReportAndExportsMetadata() {
+        GovernanceReportSnapshotEntity snapshot = governanceSnapshotService.create("MANUAL");
+
+        assertThat(snapshot.getDatasetCount()).isEqualTo(10);
+        assertThat(snapshot.getArchiveStatus()).isEqualTo("DISABLED");
+        assertThat(snapshot.getPayloadHash()).hasSize(64);
+        assertThat(snapshot.getPayloadSizeBytes()).isGreaterThan(0);
+        assertThat(snapshot.getPayloadJson())
+                .contains("\"governanceReport\"")
+                .contains("\"trendReport\"")
+                .contains("\"hourlyCapacity\"");
+        GovernanceSnapshotPayload payload = governanceSnapshotService.payload(snapshot);
+        assertThat(payload.governanceReport().datasets()).hasSize(10);
+        assertThat(payload.trendReport().currentPeriod()).hasSize(14);
+        assertThat(payload.hourlyCapacity().hourlyForecast()).hasSize(24);
+
+        String html = governanceSnapshotVisualizer.render(snapshot, payload);
+        assertThat(html).contains("<!doctype html>").contains("<svg").contains("治理报表快照");
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        long exported = dataGovernanceExportService.export("governance_snapshot",
+                LocalDate.now(), LocalDate.now(), 1000, "jsonl", output);
+        String json = output.toString(StandardCharsets.UTF_8);
+        assertThat(exported).isGreaterThanOrEqualTo(1);
+        assertThat(json).contains(snapshot.getId()).contains("\"payload_hash\"");
+        assertThat(json).doesNotContain("\"payload_json\"");
+    }
+
+    @Test
+    void buildsHourlyTrafficProfileAndForecastFromRealTable() {
+        String modelId = "hourly-model-" + UUID.randomUUID().toString().substring(0, 8);
+        trafficStatsService.recordAttempt(modelId, true, 120L, null, null, "text", "TOOL_CALL");
+        trafficStatsService.recordAttempt(modelId, false, 400L, "rate_limited", 429, "text", "TOOL_CALL");
+
+        CapacityHourlyReport report = capacityHourlyService.report(1, 3);
+
+        assertThat(report.hourlySeries()).isNotEmpty();
+        assertThat(report.totalAttempts()).isGreaterThanOrEqualTo(2);
+        assertThat(report.timeOfDayProfile()).hasSize(24);
+        assertThat(report.hourlyForecast()).hasSize(3);
+        assertThat(report.notes()).contains("based_on_hourly_aggregates_with_time_of_day_profile");
+        Integer rows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM model_traffic_hourly WHERE model_id = ?", Integer.class, modelId);
+        assertThat(rows).isGreaterThanOrEqualTo(1);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        long exported = dataGovernanceExportService.export("traffic_hourly",
+                LocalDate.now(), LocalDate.now(), 1000, "jsonl", output);
+        assertThat(exported).isGreaterThanOrEqualTo(1);
+        assertThat(output.toString(StandardCharsets.UTF_8))
+                .contains(modelId)
+                .contains("\"pool\":\"text\"")
+                .contains("\"request_type\":\"TOOL_CALL\"")
+                .contains("\"hour_start\"");
+    }
+
+    @Test
+    void runsPersistedCalibrationExperimentLifecycleAndRestoresRule() {
+        SchedulingRuleConfiguration baseline = schedulingRuleService.getFresh("traffic_performance");
+        double candidate = baseline.baseWeight() + 0.25D;
+        try {
+            CalibrationExperimentReport started = calibrationExperimentService.start(
+                    new CalibrationExperimentSpec("CANARY", "scheduling.traffic_performance.weight",
+                            candidate, 10, 60, 5, "integration"),
+                    "integration-admin");
+            assertThat(started.status()).isEqualTo("RUNNING");
+            assertThat(started.canaryActive()).isTrue();
+            SchedulingRuleConfiguration applied = schedulingRuleService.getFresh("traffic_performance");
+            assertThat(applied.canaryWeight()).isEqualTo(candidate);
+            assertThat(applied.canaryPercent()).isEqualTo(10);
+
+            for (int index = 0; index < 5; index++) {
+                calibrationExperimentObservationService.recordAttempt(
+                        started.id(), "CONTROL", true, 100L, null, null);
+                calibrationExperimentObservationService.recordAttempt(
+                        started.id(), "TREATMENT", true, 120L, null, null);
+            }
+            Integer metricRows = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM calibration_experiment_metrics_daily WHERE experiment_id = ?",
+                    Integer.class, started.id());
+            assertThat(metricRows).isEqualTo(2);
+
+            CalibrationExperimentEntity entity = calibrationExperimentRepository
+                    .findById(started.id()).orElseThrow();
+            entity.setEndsAt(LocalDateTime.now().minusSeconds(1));
+            calibrationExperimentRepository.save(entity);
+            CalibrationExperimentEvaluation evaluation = calibrationExperimentService.evaluate(started.id());
+            assertThat(evaluation.changed()).isTrue();
+            assertThat(evaluation.report().status()).isEqualTo("COMPLETED");
+            assertThat(evaluation.report().outcome()).isEqualTo("candidate_eligible_for_review");
+            assertThat(evaluation.report().metrics().treatment().attempts()).isEqualTo(5);
+            assertThat(schedulingRuleService.getFresh("traffic_performance").overridden()).isFalse();
+
+            CalibrationExperimentReport promoted = calibrationExperimentService.promote(started.id());
+            assertThat(promoted.status()).isEqualTo("PROMOTED");
+            SchedulingRuleConfiguration promotedRule = schedulingRuleService.getFresh("traffic_performance");
+            assertThat(promotedRule.baseWeight()).isEqualTo(candidate);
+            assertThat(promotedRule.canaryWeight()).isNull();
+            assertThat(promotedRule.canaryPercent()).isZero();
+        } finally {
+            schedulingRuleService.reset("traffic_performance");
+        }
     }
 }

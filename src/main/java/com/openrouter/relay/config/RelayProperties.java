@@ -20,7 +20,12 @@ public class RelayProperties {
     private final Refresh refresh = new Refresh();
     private final Auth auth = new Auth();
     private final Policy policy = new Policy();
+    private final Scheduling scheduling = new Scheduling();
     private final Alert alert = new Alert();
+    private final Traffic traffic = new Traffic();
+    private final Capacity capacity = new Capacity();
+    private final Governance governance = new Governance();
+    private final Calibration calibration = new Calibration();
 
     @Getter
     @Setter
@@ -92,6 +97,107 @@ public class RelayProperties {
         private long cacheSeconds = 15L;
         private int defaultSchedulingPriority = 0;
         private double defaultSchedulingWeight = 1.0D;
+    }
+
+    @Getter
+    @Setter
+    public static class Scheduling {
+        private long ruleCacheSeconds = 15L;
+    }
+
+    @Getter
+    @Setter
+    public static class Traffic {
+        private int windowDays = 7;
+        private long cacheSeconds = 30L;
+        private int minSamples = 20;
+        private long latencyTargetMillis = 5_000L;
+    }
+
+    @Getter
+    @Setter
+    public static class Capacity {
+        private int targetTokensPerRequest = 8_000;
+        private int maxRecommendedConcurrency = 8;
+        private int forecastDefaultHorizonDays = 7;
+        private int forecastMaxHorizonDays = 30;
+        private int hourlyHistoryDefaultDays = 7;
+        private int hourlyHistoryMaxDays = 30;
+        private int hourlyForecastDefaultHorizonHours = 24;
+        private int hourlyForecastMaxHorizonHours = 168;
+    }
+    @Getter
+    @Setter
+    public static class Governance {
+        private boolean enabled = true;
+        private long cleanupIntervalMillis = 86_400_000L;
+        private long initialDelayMillis = 120_000L;
+        private int snapshotRetentionDays = 180;
+        private final Snapshot snapshot = new Snapshot();
+        private final Archive archive = new Archive();
+        private int auditRetentionDays = 365;
+        private int switchRetentionDays = 180;
+        private int trafficRetentionDays = 90;
+        private int trafficBreakdownRetentionDays = 90;
+        private int trafficHourlyRetentionDays = 30;
+        private int quotaRetentionDays = 180;
+        private int operationEventRetentionDays = 90;
+        private int operationMetricsRetentionDays = 365;
+        private int archivedSessionRetentionDays = 90;
+        private int batchSize = 500;
+        private int maxBatches = 1_000;
+
+        @Getter
+        @Setter
+        public static class Snapshot {
+            private boolean enabled = true;
+            private long intervalMillis = 86_400_000L;
+            private long initialDelayMillis = 300_000L;
+            private int windowDays = 14;
+            private int horizonDays = 7;
+            private int hourlyDays = 7;
+            private int hourlyHorizonHours = 24;
+        }
+
+        @Getter
+        @Setter
+        public static class Archive {
+            private String mode = "none";
+            private String localDirectory = "data/governance-snapshots";
+            private String s3Endpoint = "";
+            private String s3Region = "us-east-1";
+            private String s3Bucket = "";
+            private String s3Prefix = "governance/snapshots";
+            private String s3AccessKey = "";
+            private String s3SecretKey = "";
+            private String s3SessionToken = "";
+            private boolean s3PathStyle = true;
+            private long timeoutMillis = 10_000L;
+        }
+    }
+    @Getter
+    @Setter
+    public static class Calibration {
+        private final Experiment experiment = new Experiment();
+
+        @Getter
+        @Setter
+        public static class Experiment {
+            private boolean enabled = true;
+            private long evaluationIntervalMillis = 60_000L;
+            private long initialDelayMillis = 30_000L;
+            private int defaultDurationMinutes = 60;
+            private int maxDurationMinutes = 1_440;
+            private int defaultCanaryPercent = 10;
+            private int maxCanaryPercent = 25;
+            private int defaultMinSamples = 100;
+            private int minSamplesFloor = 5;
+            private double maxFailureRateIncrease = 0.05D;
+            private double maxRateLimitRateIncrease = 0.03D;
+            private double maxAbsoluteFailureRate = 0.20D;
+            private double maxAbsoluteRateLimitRate = 0.10D;
+            private double maxLatencyIncreaseRatio = 1.50D;
+        }
     }
 
     @Getter

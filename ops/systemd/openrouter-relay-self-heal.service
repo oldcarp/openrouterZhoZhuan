@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenRouter Relay guarded self-healing check
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=relay-ops
+Group=relay-ops
+WorkingDirectory=/opt/openrouter-relay
+EnvironmentFile=/etc/openrouter-relay/ops.env
+ExecStart=/bin/bash /opt/openrouter-relay/ops/scripts/run-with-alert.sh self-heal /bin/bash /opt/openrouter-relay/ops/scripts/self-heal.sh
+TimeoutStartSec=180
+PrivateTmp=true
+NoNewPrivileges=true

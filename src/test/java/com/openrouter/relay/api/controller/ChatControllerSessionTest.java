@@ -3,12 +3,14 @@ package com.openrouter.relay.api.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
 import com.openrouter.relay.adapter.stream.StreamChunk;
+import com.openrouter.relay.calibration.CalibrationExperimentAssigner;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ApiKeyEntity;
 import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.ChatResponse;
 import com.openrouter.relay.model.Choice;
+import com.openrouter.relay.model.ContextTrimmer;
 import com.openrouter.relay.model.Message;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
@@ -22,22 +24,27 @@ import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
 import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
+import com.openrouter.relay.scheduler.strategy.RequestType;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.InMemorySessionStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ChatControllerSessionTest {
@@ -187,6 +194,39 @@ class ChatControllerSessionTest {
     }
 
     @Test
+    void assignsCalibrationGroupBeforeAutoRoutingAndPreservesItThroughContextTrim() {
+        ModelInfo model = ModelInfo.builder().id("model-a").modality("text").enabled(true)
+                .healthScore(100D).priority("0").contextLength(4096L).build();
+        ModelRegistry registry = mock(ModelRegistry.class);
+        when(registry.listByPool("text")).thenReturn(List.of(model));
+        ProviderAdapter providerAdapter = mock(ProviderAdapter.class);
+        ChatResponse response = response("model-a", "for-experiment", false);
+        when(providerAdapter.chat(eq(model), any())).thenReturn(response);
+        SwitchRecordRepository switchRepository = mock(SwitchRecordRepository.class);
+        when(switchRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        RelayMetrics metrics = new RelayMetrics(new SimpleMeterRegistry());
+        ModelSwitchOrchestrator orchestrator = new ModelSwitchOrchestrator(
+                providerAdapter, registry, metrics, new SwitchRecorder(switchRepository), metrics,
+                new ContextTrimmer(), 40, 10);
+        CalibrationExperimentAssigner assigner = mock(CalibrationExperimentAssigner.class);
+        when(assigner.assign(eq("k-1"), eq("text"), eq(RequestType.STANDARD)))
+                .thenReturn(Optional.of(new CalibrationExperimentAssigner.Assignment(
+                        "exp-1", "TREATMENT")));
+        SessionStore sessionStore = new InMemorySessionStore();
+        ChatController controller = controller(routingMock(), providerAdapter, sessionStore, registry,
+                orchestrator, assigner);
+
+        controller.completions(ChatRequest.builder().model("auto").sessionId("s-experiment")
+                        .messages(List.of(message("user", "hello"))).build(),
+                request(user(), apiKey()), new MockHttpServletResponse());
+
+        ArgumentCaptor<ChatRequest> captured = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(providerAdapter).chat(eq(model), captured.capture());
+        assertThat(captured.getValue().getCalibrationExperimentId()).isEqualTo("exp-1");
+        assertThat(captured.getValue().getCalibrationExperimentVariant()).isEqualTo("TREATMENT");
+    }
+
+    @Test
     void recordsSeparateRelayAndUpstreamModelsOnAssistantMessage() {
         ModelRouter router = mock(ModelRouter.class);
         ModelRegistry registry = mock(ModelRegistry.class);
@@ -237,14 +277,23 @@ class ChatControllerSessionTest {
     private ChatController controller(ModelRouter router, ProviderAdapter providerAdapter,
                                       SessionStore sessionStore, ModelRegistry registry,
                                       ModelSwitchOrchestrator orchestrator) {
+        return controller(router, providerAdapter, sessionStore, registry, orchestrator,
+                CalibrationExperimentAssigner.NOOP);
+    }
+
+    private ChatController controller(ModelRouter router, ProviderAdapter providerAdapter,
+                                      SessionStore sessionStore, ModelRegistry registry,
+                                      ModelSwitchOrchestrator orchestrator,
+                                      CalibrationExperimentAssigner assigner) {
         PerApiKeyQuotaLedger quotaLedger = new PerApiKeyQuotaLedger();
         ModelScheduler scheduler = new ModelScheduler(new QuotaHealthSchedulerStrategy(), registry, quotaLedger);
         RelayMetrics metrics = new RelayMetrics(new SimpleMeterRegistry());
         UpstreamRequestGate gate = new UpstreamRequestGate(2, new SimpleMeterRegistry());
         StreamModelSwitchOrchestrator streamOrchestrator = new StreamModelSwitchOrchestrator(
                 providerAdapter, registry, metrics, new SwitchRecorder(null), new ObjectMapper());
-        return new ChatController(router, scheduler, registry, providerAdapter, sessionStore, quotaLedger,
-                metrics, orchestrator, streamOrchestrator, gate);
+        return new ChatController(router, scheduler, registry, providerAdapter, quotaLedger,
+                metrics, orchestrator, streamOrchestrator, gate,
+                new SessionConversationManager(sessionStore), assigner);
     }
 
     private ChatResponse response(String modelId, String content, boolean switched) {

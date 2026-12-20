@@ -3,6 +3,7 @@ package com.openrouter.relay.scheduler;
 import com.openrouter.relay.coordination.InMemoryLeaseLockManager;
 import com.openrouter.relay.coordination.LeaseLockManager;
 import com.openrouter.relay.exception.ApiException;
+import com.openrouter.relay.metrics.RelayMetrics;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -26,10 +27,17 @@ public class UpstreamRequestGate {
     private final Duration leaseDuration;
     private final Duration waitTimeout;
     private final AtomicInteger localActive = new AtomicInteger();
+    private final Runnable queueRejectedHook;
 
     public UpstreamRequestGate(int maxConcurrentRequests, MeterRegistry meterRegistry) {
         this(maxConcurrentRequests, meterRegistry, new InMemoryLeaseLockManager(),
                 Duration.ofSeconds(30), Duration.ofMillis(200));
+    }
+
+    public UpstreamRequestGate(int maxConcurrentRequests, RelayMetrics metrics,
+                               LeaseLockManager lockManager, Duration leaseDuration, Duration waitTimeout) {
+        this(maxConcurrentRequests, metrics.registry(), lockManager, leaseDuration, waitTimeout,
+                metrics::recordQueueRejected);
     }
 
     public UpstreamRequestGate(int maxConcurrentRequests,
@@ -37,7 +45,17 @@ public class UpstreamRequestGate {
                                LeaseLockManager lockManager,
                                Duration leaseDuration,
                                Duration waitTimeout) {
+        this(maxConcurrentRequests, meterRegistry, lockManager, leaseDuration, waitTimeout, null);
+    }
+
+    private UpstreamRequestGate(int maxConcurrentRequests,
+                                MeterRegistry meterRegistry,
+                                LeaseLockManager lockManager,
+                                Duration leaseDuration,
+                                Duration waitTimeout,
+                                Runnable queueRejectedHook) {
         this.maxConcurrentRequests = Math.max(1, maxConcurrentRequests);
+        this.queueRejectedHook = queueRejectedHook;
         this.meterRegistry = meterRegistry;
         this.lockManager = lockManager;
         this.leaseDuration = leaseDuration;
@@ -64,7 +82,11 @@ public class UpstreamRequestGate {
             }
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0L) {
-                meterRegistry.counter("relay.upstream.queue.rejected").increment();
+                if (queueRejectedHook != null) {
+                    queueRejectedHook.run();
+                } else {
+                    meterRegistry.counter("relay.upstream.queue.rejected").increment();
+                }
                 throw ApiException.unavailable("上游并发队列已满，请稍后重试");
             }
             try {

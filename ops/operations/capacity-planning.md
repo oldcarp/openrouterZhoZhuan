@@ -51,6 +51,7 @@ instances * RELAY_DB_POOL_SIZE + 运维预留 <= max_connections * 0.8
 | `management_audit` | 管理写操作次数 | 定期评估表大小，长期保留需归档/清理策略 |
 | `model_switches` | 自动切换次数 | 高频切换时检查模型健康与上游额度 |
 | `api_key_quotas` | API Key 数 × 模型数 × 日期 | 每日每组合一行，按活跃 Key/模型估算 |
+| `model_traffic_daily` | 模型数 × 日期 | 每日每模型一行，记录尝试/错误/延迟累计 |
 | `relay_rate_limit_events` | 活跃客户端 IP/Key × 每分钟请求量 | 系统每小时清理过期事件 |
 | `relay_locks` | 活跃租约数 | 正常应接近 0，过期租约由清理任务删除 |
 
@@ -75,3 +76,33 @@ instances * RELAY_DB_POOL_SIZE + 运维预留 <= max_connections * 0.8
 3. 达到目标并发时 `/actuator/prometheus` 的延迟、错误、切换和 DB 连接指标。
 4. 双实例并发访问同一 session 不丢消息。
 5. 备份、恢复、归档清理在整个容量周期内可完成。
+## 7. 基于真实流量的容量报告
+
+管理员可查询：
+
+```text
+GET /v1/admin/capacity/report?days=7
+```
+
+报告基于 `model_traffic_daily` 真实上游尝试与 `api_key_quotas` token/请求数据，返回：
+
+- 总体 attempts/successes/failures、成功率、失败率、429 率、平均延迟和理论吞吐 RPM。
+- 当前与建议 `relay.upstream-concurrency.max-requests` 及原因（`capacity_headroom`、`upstream_pressure`、`stable`、`insufficient_traffic_samples`）。
+- 当前与建议 `relay.context.recent-messages` 及原因（`increase_context_capacity`、`reduce_context_cost`、`stable`、`insufficient_token_samples`）。
+- 当前与建议 `traffic_performance` 规则权重及原因。
+- 逐模型 attempts、429/区域/超时、延迟、流量评分、token 与平均每请求 token。
+
+建议规则：
+
+- 样本数低于 `relay.traffic.min-samples` 时不做调整建议。
+- 429 率 >=5% 或失败率 >=20% 时建议并发减 1，并提高流量性能规则权重。
+- 429 率 <=1%、失败率 <=5%、平均延迟 <=目标延迟 80% 时建议增加 1 并发（不超过推荐上限）。
+- 平均 token/请求 > 目标值 120% 时建议 `recent-messages` 减 2；低于目标值 50% 时增加 2。
+
+报告仅提供建议，不会自动改配置。应用前应结合告警、Prometheus 聚合指标、负载测试和 [自愈边界](ops-automation.md)。流式尝试延迟记录为首字节时间（TTFB），不是完整流式响应时长。
+
+历史流量/额度/审计数据的保留与批量清理见 [长周期数据治理](data-governance.md)。
+
+结合运维事件与运行指标的生产阈值校准见 [生产阈值校准](threshold-calibration.md)。
+
+细粒度池/请求类型画像与未来容量预测见 [容量预测与细粒度流量](capacity-forecasting.md)。

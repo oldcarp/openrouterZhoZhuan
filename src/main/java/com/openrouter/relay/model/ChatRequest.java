@@ -1,5 +1,6 @@
 package com.openrouter.relay.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
@@ -29,4 +30,8 @@ public class ChatRequest {
     private List<Tool> tools;
     private Boolean stream;
     private Map<String, Object> metadata;
+    @JsonIgnore
+    private String calibrationExperimentId;
+    @JsonIgnore
+    private String calibrationExperimentVariant;
 }

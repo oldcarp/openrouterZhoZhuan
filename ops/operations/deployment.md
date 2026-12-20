@@ -51,6 +51,8 @@ docker compose down
 | `RELAY_DATABASE_USERNAME` / `RELAY_DATABASE_PASSWORD` | 应用数据库凭据 | 由 Compose 注入 |
 | `RELAY_DB_POOL_SIZE` | 每实例 Hikari 最大连接数 | `10` |
 | `RELAY_PORT` | Compose 宿主机端口 | `8080` |
+| `RELAY_IMAGE` | Compose 使用的完整镜像引用，发布时由流水线覆盖 | `openrouter-relay:local` |
+| `RELAY_VERSION` / `RELAY_VCS_REF` / `RELAY_BUILD_DATE` | 本地构建镜像时传入的 OCI 标签 | `1.0.0-SNAPSHOT` / `local` / `unknown` |
 | `JAVA_OPTS` | JVM 参数 | `-XX:MaxRAMPercentage=75 -XX:+UseG1GC` |
 
 生产环境不要使用 `.env` 明文文件提交到 Git；使用 Kubernetes Secret、Docker Secret 或云 Secret Manager 注入。
@@ -73,7 +75,9 @@ GET /actuator/prometheus -> 200 指标
 
 ## 5. 滚动升级与回滚
 
-建议流程：
+标准化发布、审批、自动回退与备份演练参见 [发布自动化与回滚](release-automation.md)。发布脚本通过镜像 OCI 标签、`/actuator/info` 版本、健康检查和 Prometheus 端点共同验证实例，并在失败时使用 `previous.env` 自动回退。
+
+多实例手工滚动流程：
 
 1. 在负载均衡器摘除实例 A。
 2. 发送 `SIGTERM` / `docker stop`，等待优雅停机（应用 30 秒，Compose 45 秒）。
@@ -81,7 +85,20 @@ GET /actuator/prometheus -> 200 指标
 4. 等待 `/healthz` 与 `/actuator/prometheus` 返回 200，再重新接入流量。
 5. 依次处理其余实例。
 
-回滚：
+自动回滚：
+
+```bash
+RELAY_IMAGE=ghcr.io/example/openrouter-relay:1.2.3 \\
+  EXPECTED_VERSION=1.2.3 EXPECTED_REVISION=<release-sha> \\
+  bash ops/scripts/deploy-release.sh
+```
+
+手动回滚：
+
+```bash
+ROLLBACK_CONFIRM=yes bash ops/scripts/rollback-release.sh --yes
+ROLLBACK_CONFIRM=yes bash ops/scripts/rollback-release.sh --image ghcr.io/example/openrouter-relay:1.2.2@sha256:... --yes
+```
 
 - 应用镜像可直接切回上一版本；数据库升级若包含不向后兼容变更，必须使用发布前备份恢复。
 - 恢复前停止所有 Relay 实例，避免恢复期间还有写入。
@@ -115,7 +132,23 @@ SQLite 单机备份（PowerShell）：
 
 SQLite 恢复前必须停止服务；若存在非空 `relay.db-wal`，优先使用 `sqlite3 .backup` 或按脚本提示确认停机后复制。备份文件包含敏感会话/审计数据，应存放在加密磁盘并限制权限。
 
-## 7. 安全基线
+自动恢复演练：
+
+```bash
+bash ops/scripts/drill-backup-postgres.sh
+```
+
+```powershell
+.\\ops\\scripts\\drill-backup-sqlite.ps1
+```
+
+PostgreSQL 演练会恢复至临时库并比对逐表行数；SQLite 演练会校验哈希/完整性与模型快照。GitHub Actions 每周自动执行，失败可作为备份链路告警。
+
+## 7. 运维自动化
+
+生产巡检、受保护自愈、Webhook 失败通知和 systemd 定时任务见 [运维自动化与自愈](ops-automation.md) 与 [systemd 模板](../systemd/README.md)。
+
+## 8. 安全基线
 
 - 反向代理终止 TLS，限制 `/actuator/**` 和管理接口来源。
 - PostgreSQL 使用独立最小权限账号、TLS 和网络白名单。

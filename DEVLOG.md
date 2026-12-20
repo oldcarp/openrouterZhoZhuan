@@ -1,6 +1,33 @@
 # 开发日志
 
-## 当前进度总览（截至 2026-12-20）
+## 当前进度总览（截至 2026-12-21）
+
+### 开发进度速览
+
+- **阶段完成度**：第一至第二十九阶段全部完成（29/29），核心生产功能与运维交付已具备发布条件。
+- **自动化验证**：278 项测试全部通过，0 失败、0 错误；覆盖核心聊天、调度切换、会话归档、多实例协调、配额、流量/小时容量、校准实验、治理快照/可视化/归档、发布运维脚本与备份演练。
+- **发布就绪度**：**无阻塞发布的必做开发项**；当前剩余事项均为后续增强，不改变现有 API 和默认安全边界。
+- **当前待开发**：3 项增强工作，下一优先项为“校准实验计划与复盘”。
+
+| 领域 | 状态 | 当前交付摘要 |
+|---|---|---|
+| 核心聊天与路由 | 已完成 | 统一入口、认证鉴权、文本/视觉路由、自动调度、无缝切换、流式 SSE、会话续接与上下文裁剪 |
+| 多实例与运行安全 | 已完成 | 数据库租约锁、共享限流/并发/额度、原子记账、分布式任务租约、优雅停机 |
+| 流量与容量模型 | 已完成 | 日级与池/请求类型画像、小时级序列与时间段画像、峰值定位、日级/小时级置信区间预测 |
+| 校准与实验 | 已完成 | 生产阈值校准报告、调度权重 CANARY A/B、OBSERVATION 观察、守卫自动回滚、漂移保护与人工采纳 |
+| 治理与报表 | 已完成 | 十类数据保留/清理、趋势对比、CSV/JSONL 导出、定时/手动快照、差异、HTML/SVG 可视化、本地/S3 归档 |
+| 发布与运维 | 已完成 | CI、版本化 JAR、OCI/GHCR 发布、审批部署/回滚、巡检、自愈、Webhook、systemd、备份恢复演练 |
+| 后续增强 | 待开发 | 3 项路线图增强，详见下方清单 |
+
+### 后续工作清单
+
+| 优先级 | 工作项 | 计划范围 | 完成标准 |
+|---|---|---|---|
+| 1（下一项） | 校准实验计划与复盘 | 定时计划实验、Prometheus 实验指标、历史实验对比、可视化复盘；保持 CANARY/OBSERVATION 与人工采纳边界 | 可配置计划与停止条件，实验指标可观测，历史结果可比较/可视化，守卫与自动回滚测试通过 |
+| 2（中优先级） | 小时级 Token 与成本模型 | 小时级 token/成本归集、延迟分位画像、预测区间校准 | 小时表支持 token/成本维度，提供延迟分位与校准后的区间，兼容现有小时容量接口 |
+| 3（持续优化） | 归档对象生命周期治理 | 本地/S3 归档索引、校验和、定期恢复验证、对象存储生命周期策略联动 | 可查询归档索引与校验状态，恢复验证可自动执行，数据库清理与外部对象生命周期不混淆 |
+
+> 结论：当前版本可以发布和进入生产试运行；后续按上表顺序迭代即可，不存在必须等待才能上线的工作项。
 
 ### 已完成能力
 
@@ -21,42 +48,605 @@
 - 部署与容量治理：新增 Dockerfile/Compose、优雅停机、连接池配置、PostgreSQL/SQLite 备份恢复脚本、容量规划、滚动升级与告警处置 Runbook。
 - 管理接口：新增管理员模型禁用/启用、优先级调整/手动降级、手动冷却/清除，以及 API Key 额度调整/当日用量重置接口，并接入管理审计。
 - 切换审计增强：切换记录新增调用方、上游状态、错误类型/消息、退避与重试字段；新增分页、多条件过滤和聚合统计接口，普通用户仅可查询本人记录。
+- 调度规则运维化：评分规则权重与启停可持久化配置，支持基础/灰度权重和确定性流量分桶，新增管理员规则接口与运行时调度解释接口。
+- 发布自动化：新增 CI、语义化标签发布、OCI 镜像版本标签、多架构 GHCR 推送、SBOM/Provenance、审批部署/回滚、自动回退与 PostgreSQL/SQLite 定时备份恢复演练。
+- 运维自动化：新增生产健康/版本/指标/告警巡检、安全自愈状态机、通用 Webhook 失败通知、systemd service/timer 模板与备份演练失败告警。
+- 真实流量调度与容量优化：新增每日模型流量原子统计、`traffic_performance` 自适应评分规则、管理员容量报告与并发/上下文/规则权重建议。
+- 长周期数据治理：统一管理审计、切换审计、模型流量、额度、运维事件、运行指标与归档会话保留策略，支持分批清理、dry-run、多实例任务租约、自动调度和管理员统计报表。
+- 生产阈值校准：持久化每日运行指标与巡检/自愈/演练事件，结合容量、治理与当前告警输出带证据、置信度和安全约束的阈值建议。
+- 细粒度流量与容量预测：按池与请求类型持久化维度画像，上下文感知评分，并预测未来 requests/tokens/并发风险。
+- 治理报表增强：新增周期趋势对比、容量预测嵌入、可扩展至十类的数据保留策略建议与 CSV/JSONL 周期导出，并修正稀疏流量预测正小数取整。
+- 自动校准实验框架：支持调度权重小流量 CANARY A/B 与不改配置的 OBSERVATION 观察，分组指标原子记账、守卫自动回滚、规则漂移保护、人工显式采纳和管理审计。
+- 小时级流量模型：新增小时+模型+池+请求类型原子统计、连续小时序列、24 小时时间段画像、峰值定位、95% 近似预测区间，并将小时表纳入数据治理。
+- 治理报表运维化：定时/手动治理快照、快照差异、内置 SVG HTML 可视化、JSON 下载，以及本地目录/S3 兼容 SigV4 归档；归档失败保留 DB 快照并可重试。
 
-### 本次提交范围（承接 9a7466f）
+### 本轮工作范围（承接 33cff82）
 
-- 本次提交整合自上次提交以来的全部阶段成果：多实例状态共享、差异化配额与调度、监控告警与看板、归档管理、消息级模型溯源、认证与配额运维、调度策略扩展、部署与容量治理、模型与额度管理接口，以及切换审计增强。
-- 项目已达到可容器化部署、可观测告警、可备份恢复、可多实例协调和可在线管理运维的阶段；最终全量测试 **170 项，0 失败，0 错误**。
+- 本轮在切换审计增强之后完成调度规则运维化、发布自动化、运维自动化增强、真实流量容量优化、长周期数据治理、生产阈值校准、细粒度流量预测、治理报表增强、自动校准实验、小时级流量模型和治理报表运维化：依次补齐规则灰度解释、版本发布/回滚/演练、生产巡检/自愈/通知、流量统计/容量建议、数据治理、参数校准、池/请求类型画像与未来容量预测、趋势对比/保留建议/周期导出、带分组指标和自动回滚的参数实验闭环、小时级峰值/时间段画像/置信区间预测，以及治理快照、HTML 可视化和本地/S3 归档。
+- 项目已达到可版本化发布、可审批部署/回滚、可容器化部署、可观测告警、可备份恢复、可多实例协调、可在线管理运维、可小时级流量感知、可灰度调度、可治理分析导出、可回滚实验和可定时快照归档的阶段；最终全量测试 **278 项，0 失败，0 错误**。
 
 ### 当前验证状态
 
-- 全量自动化测试：**170 项，0 失败，0 错误，`BUILD SUCCESS`**。
-- 已完成真实在线验证：跨模型会话续接、流式输出、多实例协调、差异化策略与配额、监控告警、归档运维、消息溯源、API Key 运维与审计、调度扩展，模型与额度管理接口，以及本轮切换审计增强。
-- 当前定位：**具备容器化、备份恢复、容量治理、模型与额度管理、差异化配额、可插拔调度评分、可观测告警、归档运维、消息级溯源、API Key 运维、切换审计与统计的可用版本**；默认 SQLite 面向单实例，多实例使用 PostgreSQL Profile。
+- 全量自动化测试：**278 项，0 失败，0 错误，`BUILD SUCCESS`**。
+- 已完成真实在线验证：跨模型会话续接、流式输出、多实例协调、差异化策略与配额、监控告警、归档运维、消息溯源、API Key 运维与审计、调度扩展、模型与额度管理接口、切换审计增强、调度规则运维化、真实流量容量优化、长周期数据治理、生产阈值校准、细粒度流量与容量预测、治理趋势与周期导出；发布与运维链路已完成版本化实例、脚本模拟、真实巡检、Compose 配置与备份演练验证；自动校准实验完成隔离 Jar 真实 HTTP 启停、规则恢复、权限和审计回归，小时级流量模型完成隔离 Jar 失败流量写入、画像/区间预测、十类治理与导出回归，治理报表运维化完成隔离 Jar 定时快照、HTML 可视化、下载、差异、归档落盘与审计回归。
+- 当前定位：**具备治理定时快照/可视化/本地与 S3 归档、小时级时间段画像与置信区间预测、细粒度流量画像、容量预测、治理趋势与安全导出、自动校准实验与自动回滚、自适应调度、容量报告、生产阈值校准、长周期数据治理、标签发布、审批部署/回滚、自动回退、生产巡检、安全自愈、失败通知、容器化、备份恢复、容量治理、模型与额度管理、差异化配额、可插拔调度评分、规则灰度运维、运行时解释、可观测告警、归档运维、消息级溯源、API Key 运维、切换审计与统计的可用版本**；默认 SQLite 面向单实例，多实例使用 PostgreSQL Profile。
 
 ### 后续工作优先级
 
-1. **低优先级：调度规则运维化**——支持规则权重配置、灰度与运行时调度解释。
-2. **低优先级：发布自动化**——补充镜像版本标签、发布回滚流水线和自动备份演练。
-3. **持续优化：调度与容量优化**——结合真实流量数据继续优化模型权重、并发与上下文成本。
-4. **长周期数据治理**——为管理审计、切换审计和归档数据提供保留策略与统计报表。
+1. **校准实验计划与复盘**——增加定时计划实验、Prometheus 指标、历史对比与可视化复盘，保持人工采纳边界。
+2. **持续优化：小时级 Token 与成本模型**——在小时流量基础上增加 token/成本归集、延迟分位画像与预测区间校准。
+3. **归档对象生命周期治理**——增加本地/S3 归档索引、校验和恢复验证与生命周期策略联动。
 
 ### 已知边界
 
 - 默认 SQLite 面向单实例部署；多实例必须连接共享 PostgreSQL，并使用 `postgres` Profile。首次使用全新 PostgreSQL 库时建议先启动一个实例完成 Hibernate 建表，再扩容。
 - 每个实例的 Micrometer/Prometheus 指标需由抓取端按实例标签聚合；会话、额度、冷却、审计、限流和并发名额已共享。
 - 策略在每个实例使用 15 秒本地缓存；某实例更新策略后本机立即失效，其他实例最多 15 秒后生效，可用 `relay.policy.cache-seconds` 调整。
+- 调度规则覆写同样使用每实例 15 秒本地缓存，可用 `relay.scheduling.rule-cache-seconds` 调整；灰度分桶以 API Key、模型池和请求类型为稳定键，同一键在多实例得到相同结果。
 - 应用内 `AlertEvaluator` 按实例统计本地指标并用滚动窗口评估；生产多实例告警以 Prometheus/Alertmanager 聚合规则为准。
 - 手动清理仅操作 `archived_sessions` 归档表，必须提供 `archivedBefore` 或 `expiredBefore`；活跃会话过期清理仍由定时维护任务负责。
 - 单 Key RPM 为 0 表示不启用该维度限制；过期 Key 在认证阶段返回 401，`last_used_at` 不更新。管理审计当前记录写操作，不记录只读查询，也不包含原始 Key/token。
-- 模型成本字段来自 OpenRouter `pricing.prompt/completion`（USD/token）；免费模型通常为 0。当前评分规则以代码/Bean 组合配置，不支持运行时热更新。
+- 模型成本字段来自 OpenRouter `pricing.prompt/completion`（USD/token）；免费模型通常为 0。评分规则实现仍由代码/Bean 组合，运维接口可运行时配置内置规则的启停、基础权重、灰度权重和灰度比例，但不支持在线替换或新增规则实现。
+- 运行时解释接口按提供的 API Key、token 估算、`tools`、`streaming`、`max_tokens` 和请求优先级/权重复算调度；未传 `apiKeyId` 时使用 `preview` 预览身份，不读取真实用量或策略。灰度比例表示稳定灰度键的分桶覆盖比例，不是逐请求独立随机抽样。
 - 请求类型目前区分 `TOOL_CALL`、`STREAMING`、`STANDARD`；工具请求会对不支持 `tools` 的模型加惩罚，流式/标准请求主要结合上下文与成本规则综合评分。
 - Docker 镜像实际构建需要可用 Docker daemon；PostgreSQL 备份/恢复脚本需要 `pg_dump`/`pg_restore`/`psql` 或容器化 PostgreSQL 客户端，首次上线前应做真实恢复演练。
+- 发布/部署/回滚 GitHub Actions 需要仓库 Environments 审批、部署 SSH/路径 Secrets、目标主机 Docker 权限与 GHCR 登录；本机无 Docker daemon 和远端部署主机时，仅验证 Compose 配置、脚本模拟、备份演练和版本化 JAR 实例。
+- 发布脚本面向单主机 Docker Compose 服务，自动回退仅切换应用镜像；数据库不兼容升级仍必须先备份并按恢复流程处理。多实例集群需外部编排器或逐节点执行发布。
+- 安全自愈只处理基础健康失败后的受控重启，不自动调整上游并发、限流、模型优先级或冷却参数；默认 `HEAL_ENABLE=no`，重复重启达到时间窗上限后升级告警。systemd 模板需在目标 Linux 主机安装并人工验证，当前 Windows 开发环境不执行真实 systemd 调度。
+- 通用 Webhook 未配置时安全跳过通知；接收端可用性由生产监控体系保证，通知不会掩盖原任务退出码。
+- 流量统计按自然日+模型聚合，流式延迟仅记录首字节时间（TTFB）；`traffic_performance` 无样本为中性 0.5，样本不足时向中性平滑。容量报告的理论 RPM 不含上游模型 RPM、入口限流和宿主机资源上限，建议不会自动应用。
+- 数据治理仅清理超过保留期且早于截断时间的数据，`0` 表示永久保留；活跃会话仍由会话保留任务管理，治理只清理归档会话。实际清理不可恢复且受最大批次数限制，启用前应备份并先 dry-run。
+- 阈值校准基于按日聚合运行指标和自报运维事件，不保存单请求序列/无法计算p95；当前实例告警状态不代表多实例全局状态。校准只给建议且偏保守：样本不足不调整、观测压力高于阈值时禁止放宽、低比率单次最多收紧50%，所有配置需人工应用。
+- 细粒度流量仅区分模型池与 TOOL_CALL/STREAMING/STANDARD；容量预测基于每日回归与日均平滑，缺失日期按0，无法预测日内峰值；预测并发只是趋势参考且不自动应用。维度/全局表分别原子更新，极端写入故障可能只成功一侧。
+- 治理趋势按实例本地自然日聚合，上一周期为0时增长率为0（当前也为0）或1；保留建议只读，缩减前需备份并先执行 dry-run；导出仅允许十类白名单数据集与列、最多100000行，CSV 对公式前缀做防护，JSONL 保留原始字段且导出内容可能含敏感业务信息。
+- 自动校准实验仅调度规则权重支持 CANARY 在线应用，其他参数仅支持 OBSERVATION 或人工重启；全局同时一个实验，稳定分桶非逐请求随机抽样，守卫按默认60秒评估周期生效，激活告警为实例级；指标按上游尝试统计，采用TTFB语义，不自动推广候选值，实验表暂未纳入十类治理自动清理。
+- 小时统计按实例本地小时分桶；当前未完成小时计入序列/总量/实际峰值但不进入跨天时间段画像，单日窗口无法构建跨天画像；小时预测仅针对 attempts，采用同小时历史均值与方差下限为泊松均值的95%近似区间，不预测 token/成本；小时表默认保留30天。
+- 治理快照仅含聚合数据但可能包含模型ID和运维结构，数据库与归档文件需按内部数据保护；`governance_snapshot` 清理不删除本地/S3已归档对象，外部生命周期需独立配置；归档默认关闭，S3采用单次SigV4 PUT并在失败时保留DB快照供重试。
 - 模型禁用会同时阻止自动路由与显式模型调用；手动冷却仅影响自动路由/回退候选，显式指定模型仍可调用（除非同时禁用）。模型优先级修改影响调度与回退顺序。
 - 策略中的优先级上限仅约束自动路由及其回退候选，不阻止显式指定模型；请求自带的 `priority` 只能进一步收窄，不能突破策略上限。
 - 日额度和请求窗口在入口调度时按 API Key 跨模型合计检查；已并发进入的在途请求可能产生有限超额，单模型账本写入本身保持原子。
 - 新产生的助手消息记录 `model` 与 `upstream_model`；历史旧消息缺少该字段时保持为空，读取兼容。
 - 切换审计按成功切换请求记录切换前后模型、分类原因、上游原始 HTTP 状态、错误类型/消息、累计退避与重试次数以及调用方用户/API Key；旧记录新增字段为 `null` 或 `0`。普通用户查询仅返回本人记录，管理员可查看全部；旧 `/v1/switches` 仍返回最近 1000 条列表。
 - 自动路由流式在首字节前全部候选失败时，HTTP 已进入流式响应，以 SSE error 事件返回。
+
+---
+
+## 2026-12-21：治理报表运维化
+
+### 一、阶段判断
+
+- 上一轮小时级流量模型完成后全量测试为 263 项全绿，开发日志下一优先级为治理报表运维化。
+- 现有治理趋势与导出能力为实时查询，缺少周期快照留存、历史对比、可视化查看和对象存储归档；运维需要在事后复盘和审计时保留当时一致的治理视图。
+- 本轮补齐“定时/手动快照 → 历史/差异/HTML 可视化/下载 → 本地或 S3 归档 → 失败重试与事件上报”的闭环，并将快照表纳入第十类治理数据。
+
+### 二、已实现能力
+
+- 新增 `governance_report_snapshots`：保存 ID、生成时间、触发类型、窗口配置、数据集摘要、归档状态/目标/位置/错误、SHA-256、载荷大小和完整 JSON。
+- 新增 `GovernanceSnapshotPayload`：组合 `GovernanceReport`、`GovernanceTrendReport` 与 `CapacityHourlyReport`，形成十类治理、日趋势、小时画像与容量预测的一致快照。
+- 新增管理员接口：
+  - `GET/POST /v1/admin/governance/snapshots`；
+  - 详情、`diff`、`visualize`、`download`、`POST /{id}/archive`。
+- 新增 `GovernanceSnapshotVisualizer`：生成无 JavaScript、无外部资源的 HTML + 内联 SVG 报告，包含摘要卡片、数据集/保留建议、日/小时柱状图、环比表、时间段画像、预测区间、模型 Top 10 与归档信息；动态内容统一 HTML 转义并设置严格 CSP。
+- 新增 `GovernanceSnapshotScheduler`：默认每日创建 `SCHEDULED` 快照，任务租约 `governance-report-snapshot` 保证多实例单执行；成功后写 `governance.snapshot.auto_create` 审计，归档失败记录 `degraded` 运维事件。
+- 新增 `GovernanceSnapshotArchiveService`：
+  - `mode=none` 仅落库；
+  - `mode=local` 写入本地目录并校验路径边界；
+  - `mode=s3` 使用 OkHttp PUT + AWS Signature Version 4 上传 S3 兼容对象，支持路径/虚拟主机风格、region、prefix、超时与可选 session token；
+  - 归档失败不回滚 DB 快照，状态 `FAILED` 并可重试，凭据不写入结果、审计或日志。
+- 数据治理扩展为十类：`governance_snapshot` 默认保留 180 天；快照导出白名单只包含元数据，排除 `payload_json`。
+- 新增 `snapshot.*`、`archive.*` 配置，新增 [治理报表快照、可视化与归档](ops/operations/governance-snapshots.md) 文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **278 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：快照序列化/哈希/摘要/载荷解析、列表限制、快照差异、本地归档、S3 SigV4 PUT（loopback HTTP 服务）、归档失败与重试、HTML/SVG 转义、手工/自动审计、归档失败事件、管理员权限、十类治理清理与导出、真实 JPA/SQLite 快照生成。
+- 原有日/小时预测、校准实验、会话、流式、并发、策略、治理、发布与运维测试继续通过。
+
+### 四、隔离 Jar HTTP 回归
+
+- 隔离临时目录启动最新 Jar，启用本地归档与 1 秒初始延迟，定时任务自动生成 `SCHEDULED` 快照。
+- 快照状态 `ARCHIVED/LOCAL`，详情载荷包含 10 类治理数据集、14 天趋势、24 小时预测；载荷哈希 64 位。
+- HTML 可视化返回 HTTP 200、`text/html;charset=UTF-8` 且包含 `<svg`；JSON 下载返回完整 `governanceReport` 与 `hourlyCapacity`。
+- 手动快照返回 `MANUAL/ARCHIVED`，差异接口返回 10 类数据集；`governance.snapshot.auto_create` 审计 1 条；归档目录生成 2 个 JSON 文件；普通用户访问返回 403。
+- 临时服务、SQLite、归档目录、用户和脚本均已清理，未写入外部密钥。
+
+### 五、后续方向
+
+1. **校准实验计划与复盘**：增加定时计划实验、Prometheus 指标、历史对比与可视化复盘。
+2. **小时级 Token 与成本模型**：增加 token/成本归集、延迟分位画像与预测区间校准。
+3. **归档对象生命周期治理**：增加归档索引、校验和恢复验证与生命周期策略联动。
+
+---
+
+## 2026-12-20：小时级流量模型
+
+### 一、阶段判断
+
+- 上一轮自动校准实验完成后全量测试为 256 项全绿，开发日志下一优先级为小时级流量模型。
+- 现有 `model_traffic_daily` 和 `model_traffic_breakdown_daily` 只能提供日级汇总，无法定位日内峰值、构建小时时间段画像或给出未来小时置信区间；日级预测也明确不能预测日内瞬时压力。
+- 本轮新增独立小时维度存储和只读小时容量接口，同时将小时表纳入数据治理，保持日级预测接口与旧表兼容。
+
+### 二、已实现能力
+
+- 新增 `model_traffic_hourly`：唯一键为 `model_id + pool + request_type + hour_start`，保存 attempts/successes/failures/429/区域限制/超时、累计/最大延迟和更新时间。
+- `ModelTrafficStatsService` 在原有日汇总、池/请求类型日维度之外同步原子写入小时维度，保留旧构造函数；新增按小时聚合查询并将同小时不同模型/请求类型合并。
+- 新增 `GET /v1/admin/capacity/hourly?days=7&horizonHours=24`：
+  - `days` 范围 1–30，默认 7；`horizonHours` 范围 1–168，默认 24；
+  - 返回连续小时序列、observedHours、总量/成功率/失败率/429率/平均延迟；
+  - 返回实际峰值小时与峰值 attempts，以及 24 小时时间段画像（样本数、平均 attempts、样本标准差、成功率、429率、平均延迟）；
+  - 未来小时按同一 `hourOfDay` 历史均值预测，方差下限取样本方差与泊松均值较大值，输出 `mean ± 1.96 * sqrt(variance * (1 + 1/n))` 的 95% 近似区间；
+  - 当前未完成小时不进入跨天画像；单日历史提示无法构建跨天画像；小时 tokens 不在预测范围。
+- 新增 4 项小时容量配置：`hourly-history-default-days`、`hourly-history-max-days`、`hourly-forecast-default-horizon-hours`、`hourly-forecast-max-horizon-hours`。
+- 数据治理扩展到九类：新增 `traffic_hourly` 数据集，默认保留 30 天，支持报表、dry-run、分批清理、趋势保留建议及 CSV/JSONL 导出白名单。
+- 更新容量预测、数据治理、治理趋势/导出、运维入口、README 与开发文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **263 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：小时维度原子记录与跨维度聚合、连续小时补零、24 小时画像与峰值、同小时均值/方差 95% 区间、单日/无数据/参数边界、控制器权限、九类治理清理与真实 SQLite/JPA 小时写入及导出。
+- 原有日级预测、校准实验、会话、流式、并发、策略、治理、发布与运维测试继续通过。
+
+### 四、隔离 Jar HTTP 回归
+
+- 隔离临时目录启动最新 Jar，将上游指向本机不可达端口并执行 2 次显式模型聊天，应用通过真实适配器记录 2 次失败的小时尝试。
+- `GET /v1/admin/capacity/hourly?days=1&horizonHours=3` 返回 1 个小时序列、24 小时画像、3 小时预测，预测区间满足 `lower <= projected <= upper`。
+- `GET /v1/admin/governance/report` 返回 9 类数据集且 `traffic_hourly` 有记录；`traffic_hourly` JSONL 导出返回 HTTP 200 且 1 行。
+- 普通用户访问小时接口返回 403；临时服务、SQLite、用户和脚本均已清理，未写入外部密钥。
+
+### 五、后续方向
+
+1. **治理报表运维化**：增加定时快照、报表可视化与对象存储归档联动。
+2. **校准实验计划与复盘**：增加定时计划实验、Prometheus 指标、历史对比与可视化复盘。
+3. **小时级 Token 与成本模型**：增加小时级 token/成本归集、延迟分位画像与预测区间校准。
+
+---
+
+## 2026-12-20：自动校准实验框架
+
+### 一、阶段判断
+
+- 上一轮治理报表增强完成后全量测试为 232 项全绿，开发日志下一优先级为自动校准实验框架。
+- 校准报告已有 10 类参数建议，但应用仍依赖人工：调度规则虽有手工灰度接口，缺少实验状态机、A/B 独立指标、自动回滚、规则漂移保护和统一审计；需要重启的参数也没有上线前观察窗口。
+- 本轮实现“建议 → 管理员启动 → 小流量/观察 → 守卫自动回滚或到期恢复 → 人工显式采纳”的闭环，坚持告警期间禁止启动/采纳、全局单实验和规则快照可恢复。
+
+### 二、已实现能力
+
+- 新增 `calibration_experiments` 与 `calibration_experiment_metrics_daily`，以唯一 `active_slot` 保证多实例下同时只有一个 `RUNNING` 实验。
+- `CANARY` 模式：
+  - 仅支持 `scheduling.<内置规则>.weight`，启动前拒绝激活告警、停用规则、已有灰度或与基础权重相同的候选值；
+  - 保存实验前规则完整快照，写入基础权重、候选灰度权重和 1–25% 比例；
+  - 自动路由复用既有稳定分桶，并以规则解析的 `canaryApplied` 判定 `CONTROL`/`TREATMENT`；分组字段通过内部 `@JsonIgnore` 字段经上下文裁剪和回退复制传到上游适配器；
+  - 上游适配器按尝试原子累加 attempts/successes/failures/429/总延迟，回退链多次尝试均计入本组。
+- `OBSERVATION` 模式：不修改配置，支持校准报告中的已知参数；所有自动路由上游尝试记入 `OBSERVATION`，用于候选值上线前观察环境稳定性。
+- 自动评估与回滚：
+  - 默认每 60 秒评估一次，使用 `calibration-experiment-evaluation` 任务租约保证单实例执行；
+  - 激活告警立即终止；达到守卫样本后，按失败率、429 率和平均延迟的相对/绝对阈值判定；
+  - 到期且样本充足时 `CANARY` 标记 `candidate_eligible_for_review` 并恢复实验前规则，`OBSERVATION` 标记 `observation_completed`；样本不足标记 `inconclusive_insufficient_samples`；
+  - 恢复前校验基础权重、灰度权重/比例、启停和描述，检测外部改动时标记 `FAILED/rule_drift_detected` 且不覆盖人工变更。
+- 新增接口：`GET/POST /v1/admin/calibration/experiments`、详情、`evaluate`、`stop`、`promote`；`promote` 仅允许已安全完成的 CANARY 实验，显式把候选值写入基础权重并清除灰度。
+- 新增 `calibration_experiment.start/stop/evaluate_transition/promote` 与 `auto_complete/auto_rollback/auto_drift_detected` 管理审计，以及 14 项 `relay.calibration.experiment.*` 配置。
+- 新增 [自动校准实验框架](ops/operations/calibration-experiments.md) 文档，并更新阈值校准、运维入口、README、开发文档与发布 CI 说明。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **256 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：CANARY 快照与规则应用、启动安全闸门、守卫自动回滚、到期完成与基线恢复、样本不足结论、规则漂移保护、人工停止、显式采纳、OBSERVATION 守卫、稳定分组解析、分组指标原子聚合、自动任务审计、管理员权限、请求链路分组传递，以及真实 JPA/SQLite 生命周期。
+- 原有会话、流式、并发、策略、治理、校准、发布与运维测试继续通过。
+
+### 四、隔离 Jar HTTP 回归
+
+- 隔离临时目录启动最新 Jar 与独立 SQLite，不调用上游、不注入外部密钥；关闭刷新与后台初始化延迟。
+- 管理员启动 `scheduling.traffic_performance.weight` 的 CANARY 后，规则实际应用候选灰度 `1.25`、比例 `10%`；列表 1 条、详情 `RUNNING`，未到期手动评估保持 `RUNNING`。
+- 手动停止返回 `CANCELLED/manual_cancelled`，调度规则恢复 `canaryPercent=0`、`overridden=false`；普通用户启动返回 403。
+- OBSERVATION 可正常启动并停止为 `CANCELLED`；`calibration_experiment.start` 管理审计记录 2 条。
+- 临时服务、SQLite、用户与脚本均已清理，上游密钥未落盘。
+
+### 五、后续方向
+
+1. **小时级流量模型**：在真实样本基础上增加小时级峰值、时间段画像与置信区间预测。
+2. **治理报表运维化**：增加定时快照、报表可视化与对象存储归档联动。
+3. **校准实验计划与复盘**：增加定时计划实验、Prometheus 指标、历史对比与可视化复盘，保持人工采纳边界。
+
+---
+
+## 2026-12-20：治理报表增强
+
+### 一、阶段判断
+
+- 上一轮细粒度流量画像与容量预测完成后全量测试为 224 项全绿，开发日志下一优先级为治理报表增强。
+- 现有治理报表可查看单周期快照与清理积压，但缺少长期趋势对比、容量预测联动、周期导出和保留期建议；稀疏流量下容量预测的正小数还会被四舍五入为 0。
+- 本轮补齐趋势、保留建议和 CSV/JSONL 导出能力，并修正预测取整；所有治理分析能力保持只读、仅管理员访问，不自动修改配置。
+
+### 二、已实现能力
+
+- 新增 `GET /v1/admin/governance/trends?days=14&horizonDays=7`：
+  - 当前周期与上一等长周期按自然日补齐，每日返回 14 项计数指标；
+  - 固定输出审计、切换、流量 attempts/tokens、运行请求/失败、运维事件、归档会话共 8 项环比，包含 `change_rate` 与 `direction`；
+  - 嵌入容量预测，复用未来请求/token、并发风险和池/请求类型画像；
+  - 为八类治理数据集生成保留建议：永久保留/无超期行保持，总行数 ≥ 1000 且超期占比 ≥ 25% 时建议缩短 25%（最低 30 天），其余存在超期行建议 `cleanup_now`。
+- 新增 `GET /v1/admin/governance/export`：
+  - 支持八类数据集、ISO 日期范围、`csv`/`jsonl` 与 1–100000 的 `limit`，默认最近 30 天、10000 行；
+  - 按数据集时间列与 `id` 升序导出；CSV 带 UTF-8 BOM、固定表头、转义和 `= + - @` 公式前缀防护，JSONL 每行一个 JSON 对象；
+  - 导出列由固定白名单控制；成功后写入 `governance.export` 管理审计，普通用户返回 403，非法参数返回 400。
+- 容量预测 `nonNegativeRound` 改用向上取整，避免正小数趋势被舍入为 0。
+- 新增 [治理趋势与周期导出](ops/operations/governance-analytics.md) 文档，并更新数据治理、容量预测、发布自动化与运维入口。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **232 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：趋势当前/上一周期聚合、8 项环比、容量预测嵌入、保留建议规则、CSV/JSONL 输出、日期范围/limit/格式校验、CSV 公式注入防护、导出审计、管理员权限与预测向上取整。
+- 原有会话、流式、并发、策略、治理、校准、发布与运维测试继续通过。
+
+### 四、真实在线回归
+
+- 隔离临时目录启动最新 Jar，刷新 12 个免费模型并完成一次真实聊天，模型为 `~z-ai/glm-latest:free`。
+- `GET /v1/admin/governance/trends?days=7&horizonDays=3` 返回当前/上一周期各 7 天、8 项环比、8 项保留建议和 3 天容量预测；今日 `traffic_attempts=1`，环比 current=1、previous=0、change_rate=1.0。
+- 导出 `traffic_breakdown` JSONL 返回 HTTP 200、`application/x-ndjson;charset=UTF-8` 且 1 行数据；管理审计存在 `governance.export` 记录；普通用户访问趋势接口返回 403。
+- 在线回归后修正了稀疏预测正小数取整，修正已由容量预测与治理趋势自动化测试验证。
+- 临时服务、SQLite、用户和脚本已清理，上游密钥未落盘。
+
+### 五、后续方向
+
+1. **自动校准实验框架**：在严格灰度与回滚保护下开展小流量参数 A/B/观察实验。
+2. **小时级流量模型**：在真实样本基础上增加小时级峰值、时间段画像与置信区间预测。
+3. **治理报表运维化**：增加定时快照、报表可视化与对象存储归档联动。
+
+---
+
+## 2026-12-20：细粒度流量画像与容量预测
+
+### 一、阶段判断
+
+- 上一轮生产阈值校准完成后全量测试为 219 项全绿，开发日志下一优先级为流量模型深化。
+- 原有 `model_traffic_daily` 只按日期+模型聚合，无法区分工具调用、流式与普通请求，也无法提供未来请求/token趋势预测。
+- 本轮新增池/请求类型维度画像、上下文感知流量评分和容量预测接口，同时保留全局汇总与旧数据兼容。
+
+### 二、已实现能力
+
+- 新增 `model_traffic_breakdown_daily`，按日期+模型+池+请求类型原子记录 attempts/success/failure/429/区域/超时/延迟。
+- `TrafficRecordingProviderAdapter` 根据模型 `modality`、tools 与 stream 写入 `text/vision`、`TOOL_CALL/STREAMING/STANDARD` 维度。
+- `traffic_performance` 规则评分升级：
+  - 同模型/池/请求类型样本充足时使用维度评分；
+  - 样本不足时按 `specificAttempts / minSamples` 与全局评分平滑；
+  - 无维度样本回退全局，无全局样本保持0.5。
+- 新增 `GET /v1/admin/capacity/forecast?days=14&horizonDays=7`：
+  - 按连续自然日补齐0序列，对 attempts/tokens 做线性回归与历史日均50/50平滑；
+  - 输出逐日预测、累计 requests/tokens、增长率、当前/建议/预测并发与风险；
+  - 返回 `pool/request_type` 维度 attempts、成功率、429率、平均延迟和占比。
+- 新增配置 `forecast-default-horizon-days`、`forecast-max-horizon-days` 和 `traffic-breakdown-retention-days`；数据治理扩展到8类数据。
+- 新增 [容量预测与细粒度流量](ops/operations/capacity-forecasting.md) 文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **224 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：池/请求类型维度写入与聚合、TOOL_CALL 与 STANDARD 评分差异、容量回归/平滑/预测并发风险、非法窗口、控制器权限，以及8类治理表真实集成。
+- 原有会话、流式、并发、策略、治理、校准、发布与运维测试继续通过。
+
+### 四、真实在线回归
+
+- 隔离临时目录启动最新 Jar，刷新12个免费模型；标准请求成功，模型 `~z-ai/glm-latest:free`，工具请求产生 `text/TOOL_CALL` 上游尝试。
+- 容量预测历史 `attempts=2`、`tokens=65`，未来3天预计 `attempts=3`、`tokens=80`，预计增长率2.5。
+- 预测结果识别 `text/STANDARD:1`、`text/TOOL_CALL:1` 两个维度，返回推荐/预测并发和 `scale_up_recommended` 风险。
+- 治理报表返回8类数据集；普通用户访问预测接口返回403。
+- 临时服务、SQLite、用户和脚本已清理，上游密钥未落盘。
+
+### 五、后续方向
+
+1. **治理报表增强**：趋势对比、容量增长可视化、周期导出与保留策略建议。
+2. **自动校准实验框架**：灰度/回滚保护下的小流量参数观察实验。
+3. **小时级流量模型**：在真实样本基础上增加小时级峰值、时间段画像与置信区间预测。
+
+---
+
+## 2026-12-20：生产阈值校准
+
+### 一、阶段判断
+
+- 上一轮长周期数据治理完成后全量测试为 206 项全绿，开发日志下一优先级为生产阈值校准。
+- 现有告警阈值、并发、上下文和流量规则权重配置依赖人工经验，缺少按日运行指标与巡检/自愈/演练事件的可查询历史，也没有统一校准证据。
+- 本轮实现“运行指标/事件持久化 → 综合证据校准报告 → 人工安全应用”的闭环，禁止因观测压力自动放宽告警阈值。
+
+### 二、已实现能力
+
+- 新增 `operational_metrics_daily`：按日原子记录入口请求/限流、队列拒绝、聊天请求/失败、上游尝试/失败、切换、429 冷却和退避。
+- `RelayMetrics` 通过可选 `OperationalMetricsRecorder` 透明持久化，原有构造器保持兼容；共享并发闸门拒绝事件也接入持久化。
+- 新增 `operational_events` 与管理员接口：
+  - `POST /v1/admin/operations/events`
+  - `GET /v1/admin/operations/events/summary?days=7`
+  - 支持 eventType/status/source/occurredAt/details，校验状态、时间和16KB详情上限。
+- 新增 `report-event.sh` 并在 `run-with-alert.sh` 接入可选事件上报：退出0→success、1→degraded、其他→failed；上报失败不掩盖原退出码。systemd 环境示例与 GitHub 备份演练成功/失败步骤已支持 `OPS_EVENT_URL` / `RELAY_ADMIN_API_KEY` Secrets。
+- 新增 `ThresholdCalibrationService` 与 `GET /v1/admin/calibration/report?days=7`：
+  - 聚合运行指标、运维事件、容量报告、治理积压和当前实例告警；
+  - 输出并发、上下文、`traffic_performance` 权重、五类告警阈值、最小样本、流量保留期共10类建议；
+  - 每条建议包含当前/建议值、置信度、原因、证据、应用方式和安全说明；
+  - 样本不足不调整；观测压力高于阈值时保持严格；低比率时单次最多收紧50%；全部为人工建议。
+- 运维事件与运行指标纳入治理范围，数据集扩展到7类；新增 `relay.governance.operation-event-retention-days` 与 `operation-metrics-retention-days`。
+- 新增 [生产阈值校准](ops/operations/threshold-calibration.md) 文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **219 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：每日运行指标记录/汇总、RelayMetrics 持久化转发、运维事件校验/汇总/API、校准报告高流量收紧建议、告警压力下禁止放宽、最小样本/保留期/治理警告、管理员权限与真实 SQLite 集成。
+- 数据治理测试扩展到7类表，分批删除/截断/0保留/租约冲突继续通过。
+
+### 四、真实在线回归
+
+- 隔离临时目录启动最新 Jar 与独立 SQLite，OpenRouter Key 仅通过环境注入。
+- 刷新12个免费模型并完成1次真实自动路由聊天，模型为 `~z-ai/glm-latest:free`。
+- 运行指标记录：入口请求8、上游尝试1、聊天请求1；通过管理员接口写入巡检 success 与备份演练 failed 两个事件。
+- 事件汇总返回 total=2、failed=1；治理报表返回7类数据集、共6行数据。
+- 校准报告返回10条建议，识别1个失败运维事件且当前激活告警0；入口限流告警阈值建议由 `0.1000` 收紧为 `0.0500`（`tighten_based_on_low_observed_rate`），并发建议4→5。
+- 普通用户访问校准报告返回403；临时服务、SQLite、用户和脚本已清理，密钥未落盘。
+
+### 五、后续方向
+
+1. **流量模型深化**：按请求类型/模型池增加细粒度画像与容量预测。
+2. **治理报表增强**：增加趋势对比、容量增长预测与周期归档导出。
+3. **自动校准实验框架**：在灰度和回滚保护下开展小流量参数观察实验。
+
+---
+
+## 2026-12-20：长周期数据治理
+
+### 一、阶段判断
+
+- 上一轮真实流量容量优化完成后全量测试为 199 项全绿，开发日志下一优先级为长周期数据治理。
+- 管理审计、切换审计、流量、额度和归档会话持续增长，缺少统一保留策略、安全批量清理、自动调度和跨表统计视图。
+- 本轮坚持“默认安全”：dry-run 默认开启、固定表白名单、按批删除、最大批次数保护、多实例租约、实际清理写入管理审计。
+
+### 二、已实现能力
+
+- 统一治理五类数据：
+  - `management_audit` 默认保留365天；
+  - `model_switches` 180天；
+  - `model_traffic_daily` 90天；
+  - `api_key_quotas` 180天；
+  - `archived_sessions` 按 `archived_at` 90天；
+  - `0` 表示永久保留、禁用该数据集清理。
+- 新增 `DataGovernanceService`：
+  - 生成数据集总量/超期量/截止时间/最早最新时间，以及审计动作、切换原因/状态、逐模型流量、额度 token/请求、归档会话模型/消息报表。
+  - 清理按 `relay.governance.batch-size` 分批，单次最多 `max-batches`；若达到上限后仍有符合条件数据，标记 `truncated`。
+  - dry-run 只统计不删除；实际删除不触碰新数据。
+  - 实际/自动清理使用 `data-governance-cleanup` 分布式任务租约；手动实际清理遇到占用返回 409。
+- 新增管理员接口：
+  - `GET /v1/admin/governance/report`
+  - `POST /v1/admin/governance/cleanup?dryRun=true|false`，默认 `true`；实际清理写入 `governance.cleanup` 管理审计。
+- 新增 `DataGovernanceScheduler`，默认每日执行；活跃会话仍由 `SessionRetentionScheduler` 管理，治理只清理归档冷数据。
+- 新增 `relay.governance.*` 配置与 [长周期数据治理](ops/operations/data-governance.md) 文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **206 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增真实 SQLite 临时库测试：五类表报表明细、分组与聚合、dry-run、分批删除、最大批次截断、0 保留、租约冲突 409 和管理员权限/清理审计。
+- 新增真实应用上下文测试：Hibernate 创建的 `management_audit/model_switches/model_traffic_daily/api_key_quotas/archived_sessions` 表可正确生成治理报表并执行 dry-run。
+
+### 四、真实在线回归
+
+- 隔离临时目录启动最新 Jar 与独立 SQLite，配置短保留期并关闭治理初始延迟，避免后台任务干扰。
+- 完成管理员调度规则更新生成管理审计后查询 `GET /v1/admin/governance/report`，返回 5 类数据集且审计表有数据。
+- 调用 `cleanup?dryRun=true` 返回 5 个数据集、删除 0；调用 `cleanup?dryRun=false` 返回全部 `completed`。
+- 实际清理后查询管理审计，存在 `governance.cleanup` 记录；普通用户访问治理报表返回 403。
+- 验证用临时服务、SQLite、用户和脚本均已清理，无密钥落盘。
+
+### 五、后续方向
+
+1. **生产阈值校准**：结合巡检、自愈、容量报告、备份演练和治理数据调整生产参数。
+2. **流量模型深化**：按请求类型/模型池增加细粒度画像与容量预测。
+3. **治理报表增强**：增加趋势对比、容量增长预测与周期归档导出。
+
+---
+
+## 2026-12-20：真实流量调度与容量优化
+
+### 一、阶段判断
+
+- 上一轮运维自动化增强完成后全量测试为 183 项全绿，开发日志下一优先级为调度与容量优化。
+- 现有调度评分依赖静态规则/模型元数据，没有持久化每个模型的真实成功率、429、超时和延迟；容量配置调整也缺少基于实际流量的量化依据。
+- 本轮实现“流量采集 → 自适应评分 → 容量建议”闭环，同时保持无流量时默认调度行为不变、建议不自动修改生产配置。
+
+### 二、已实现能力
+
+- 新增 `model_traffic_daily` 表：按日期+模型原子记录 attempts、successes、failures、429、区域限制、超时、累计/最大延迟与更新时间；SQLite/PostgreSQL 均使用数据库原子增量。
+- 新增 `TrafficRecordingProviderAdapter`：透明包装 `ProviderAdapter`，覆盖自动路由、指定模型、回退与视觉翻译的 chat/stream 调用；模型列表与探针不计入用户流量。流式延迟记录首字节时间。
+- 新增 `ModelTrafficStatsService`：
+  - 写入失败只记录告警，不阻断聊天请求；
+  - 最近 N 天画像使用 Caffeine 缓存，本实例写入后立即失效，多实例最多延迟缓存周期；
+  - 无样本返回中性 0.5，样本不足时按置信度平滑；综合失败率、429、区域限制、超时和平均延迟计算流量性能分。
+- 新增第七条默认评分规则 `traffic_performance`（默认权重 1.0），可通过既有规则 CRUD/灰度接口调整并出现在运行时解释中；无流量时所有模型分数相同，不改变默认排序。
+- 新增管理员容量报告 `GET /v1/admin/capacity/report?days=7`：
+  - 聚合最近 N 天流量画像与 `api_key_quotas` token/请求数据；
+  - 返回整体成功率、失败率、429 率、平均延迟、理论 RPM、token、逐模型 attempts/延迟/流量分/token；
+  - 给出并发、`recentMessages`、`traffic_performance` 权重建议及原因；
+  - 建议仅输出，不自动修改配置。
+- 新增配置 `relay.traffic.window-days/cache-seconds/min-samples/latency-target-millis` 与 `relay.capacity.target-tokens-per-request/max-recommended-concurrency`。
+- 容量规划 Runbook、README、开发文档同步更新。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **199 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：流量装饰器成功/429/流式 IO 失败记录；每日统计聚合与缓存失效；健康/失败流量评分差异。
+- 新增覆盖：`traffic_performance` 改变候选选择并进入解释；容量顾问健康扩容、上游压力降并发/上下文、权重提升、样本不足与非法窗口。
+- 新增覆盖：管理员容量接口权限与响应映射；真实 SQLite 集成验证流量行原子累计、额度 token 关联及容量报告模型画像。
+- 原会话、流式、多实例协调、策略、归档、发布与运维脚本测试全部继续通过。
+
+### 四、真实在线回归
+
+- 在隔离临时目录启动最新 Jar 与独立 SQLite，OpenRouter Key 仅通过进程环境注入，未写入项目配置。
+- 刷新启用 12 个免费模型；调度规则返回 7 条，`traffic_performance` 默认权重 1.0。
+- 使用管理员 Key 完成 2 次真实自动路由聊天，首轮模型 `~z-ai/glm-latest:free`。
+- 容量报告记录：`attempts=2`、`successes=2`、`failures=0`、`rate_limited=0`、`tokens=146`、`quotaRequests=2`；观察模型流量评分 `0.1211`。
+- 报告建议并发 `4→5`（`capacity_headroom`）、`recentMessages 10→12`（`increase_context_capacity`）、流量规则权重保持 1.0（`stable`）。
+- 调度解释中 `traffic_performance` 贡献值 `0.12112`，证明解释与真实流量评分一致。
+- 普通用户访问容量接口返回 403；强制重启服务后再次查询，`attempts=2` 仍持久化。
+- 在线验证使用的临时服务、SQLite、用户与临时脚本均已清理，上游密钥未落盘。
+
+### 五、后续方向
+
+1. **长周期数据治理**：为管理审计、切换审计、流量统计和归档数据提供保留策略与统计报表。
+2. **生产阈值校准**：基于真实容量报告、巡检与自愈数据继续校准并发/上下文/告警参数。
+3. **流量模型深化**：增加按请求类型/模型池的细粒度画像与容量预测。
+
+---
+
+## 2026-12-20：运维自动化增强
+
+### 一、阶段判断
+
+- 上一轮发布自动化完成后全量测试保持 183 项全绿，开发日志下一优先级为运维自动化增强。
+- 已有健康端点、Prometheus 指标、应用内告警、备份与恢复演练脚本，但缺少统一生产巡检、可控故障重启、定时任务模板和失败通知闭环。
+- 本轮坚持“安全自愈而非自动调参”：只允许在连续健康失败、阈值、冷却和重启上限约束下重启实例；上游 429、队列饱和、限流和切换率等业务告警继续按 Runbook 人工处理。
+
+### 二、已实现能力
+
+- 新增 `inspect-production.sh`：
+  - 校验 `/healthz`、`/actuator/health`、`/actuator/info` 版本、Prometheus 基础指标和 `relay_alert_active`。
+  - 可选使用管理员 Key 校验 `/v1/admin/alerts`，并支持磁盘阈值与 Compose 服务运行状态检查。
+  - 输出结构化 `check.*` 与汇总；退出码 `0=healthy`、`1=degraded`、`2=failed`。
+- 新增 `self-heal.sh`：
+  - 连续健康失败达到阈值后才执行运维配置的 `RESTART_COMMAND`。
+  - 支持 `HEAL_ENABLE` 安全开关、冷却时间、时间窗最大重启次数、命令超时、健康等待、文件锁和状态文件。
+  - 状态输出包括 `noop/recovered/wait/disabled/cooldown/escalate/restarting/restarted/config_error`；恢复失败或达到上限退出 2 触发告警。
+  - 仅管理实例重启，不自动修改上游并发、模型权重、限流或冷却参数。
+- 新增 `notify.sh`：通用 Webhook JSON（同时含 `text`/`content`/`message`），支持可选 Bearer Token、`NOTIFY_DRY_RUN`，未配置 URL 时安全跳过且不输出敏感信息。
+- 新增 `run-with-alert.sh`：包装巡检、自愈、备份和演练命令，失败时发送通知并保留原始退出码。
+- 新增 `ops/systemd/`：
+  - 巡检每 5 分钟、自愈检查每 1 分钟、PostgreSQL 备份每日 03:15、恢复演练每周日 04:30。
+  - 提供 `relay-ops` 用户、环境文件权限、先验证重启命令再启用自愈的安装说明。
+- `.github/workflows/backup-drill.yml` 失败步骤接入 `notify.sh`，通过 `OPS_ALERT_WEBHOOK_URL` / `OPS_ALERT_WEBHOOK_TOKEN` Secrets 发送演练失败告警。
+- `.github/workflows/ci.yml` 增加 `ops/tests/ops-automation-sim.sh`。
+- 新增 [运维自动化与自愈](ops/operations/ops-automation.md) 文档，并更新部署、发布自动化和运维入口文档。
+
+### 三、自动化验证
+
+- 全量 Maven 测试保持 **183 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- `ops/tests/ops-automation-sim.sh` 通过：
+  - 健康巡检 6 项通过；
+  - 管理员告警激活时巡检退出 2；
+  - 自愈第 1 次失败等待、第 2 次失败重启并恢复；
+  - 冷却期不重复重启；
+  - 时间窗重启达到上限退出 2；
+  - `HEAL_ENABLE=no` 时禁止重启并退出 2；
+  - 通知 JSON 正确转义；`run-with-alert.sh` 失败时透传退出码 7 并输出失败事件。
+- 真实运行 Jar 巡检通过：`/healthz`、`/actuator/health`、`/actuator/info` 版本、Prometheus、告警指标和管理员告警接口共 6 项全部 `ok`，`inspection_status=healthy`、退出码 0。
+- 全部 Shell/PowerShell 语法、GitHub Actions YAML 与内嵌 Bash、Compose 配置、systemd 单元结构检查通过。
+- `release-scripts-sim.sh` 与 SQLite 备份演练继续通过；备份演练失败通知通过 dry-run 与模拟验证。
+- 当前开发环境无 systemd 调度器与真实 Webhook 接收端，未执行 systemd 实际计时触发与公网 Webhook 投递；模板和通知协议已完成本地校验，需在目标 Linux 主机安装后验证。
+
+### 四、后续方向
+
+1. **调度与容量优化**：结合真实流量数据继续优化模型权重、并发与上下文成本。
+2. **长周期数据治理**：为管理审计、切换审计和归档数据提供保留策略与统计报表。
+3. **生产阈值校准**：根据巡检、自愈和备份演练数据校准磁盘、告警与重启窗口。
+
+---
+
+## 2026-12-20：发布自动化
+
+### 一、阶段判断
+
+- 上一轮调度规则运维化完成后全量测试为 182 项全绿，开发日志下一优先级为发布自动化。
+- 原项目只能本地手工构建 `openrouter-relay:local`，Maven 版本固定为 `1.0.0-SNAPSHOT`，缺少语义化镜像标签、审批部署、失败回滚和可执行的备份恢复演练。
+- 本轮以 GitHub Actions + 本地 Bash/PowerShell 控制脚本实现发布闭环，不依赖特定云厂商或集群平台；目标主机采用 Docker Compose，多实例集群由外部编排器逐节点调用。
+
+### 二、已实现能力
+
+- Maven 使用 CI-friendly `revision`，本地默认 `1.0.0-SNAPSHOT`，发布标签 `v1.2.3` 注入 `-Drevision=1.2.3`；新增 Spring Boot `build-info`，`/actuator/info` 暴露实际构建版本。
+- Dockerfile 将 `VERSION`、`VCS_REF`、`BUILD_DATE`、`SOURCE_URL` 写入 OCI 标签，并把 `VERSION` 传入 Maven 构建阶段，保证镜像标签、JAR 文件、`build-info` 与运行版本一致。
+- Compose 支持 `RELAY_IMAGE` 覆盖完整镜像引用，本地构建支持版本/提交/时间构建参数。
+- 修复 Maven Wrapper 在干净 Linux 克隆中缺少 wrapper JAR 的问题：提交 `.mvn/wrapper/maven-wrapper.jar`，`mvnw`/`mvnw.cmd` 使用该路径；Windows 仍优先 IntelliJ JDK 21，Linux/CI 遵循 `JAVA_HOME`。
+- `.github/workflows/ci.yml`：全量 Maven 测试、发布/回滚脚本模拟、无推送 Docker 镜像构建与 OCI 标签校验、真实 PostgreSQL/SQLite 备份恢复演练。
+- `.github/workflows/release.yml`：校验 `vX.Y.Z` 标签、测试并打包版本化 JAR、发布 `linux/amd64`/`linux/arm64` GHCR 镜像，生成 `X.Y.Z`、`X.Y`、`X`、`sha-*` 标签、SBOM、Provenance、镜像摘要、JAR `SHA256SUMS` 和 GitHub Release。
+- `.github/workflows/deploy.yml`：`production` Environment 审批后通过 SSH 执行远端发布；按 `v<version>` 标签推导并校验镜像 revision、version，部署后校验健康、版本与 Prometheus。
+- `.github/workflows/rollback.yml`：`production` Environment 审批后回退到 `previous.env` 或指定版本/摘要；按目标标签校验 revision/version。
+- `.github/workflows/backup-drill.yml`：每周自动执行 PostgreSQL 临时库恢复与逐表行数比对、SQLite 哈希/完整性及快照校验。
+- 新增 `release-common.sh`、`deploy-release.sh`、`rollback-release.sh`：
+  - 文件锁防止并发发布，状态文件以临时文件原子替换，权限为运维账号私有。
+  - 支持预发布备份命令、镜像拉取/标签校验、Compose 启动、健康/版本/指标验证。
+  - 发布失败自动恢复上一成功镜像；回滚缺少 `--yes`/`ROLLBACK_CONFIRM=yes` 时拒绝执行。
+  - 状态仅记录镜像、版本、revision 和时间，不保存密钥。
+- 新增 `drill-backup-postgres.sh` 与 `drill-backup-sqlite.ps1`，真实调用既有备份/恢复脚本并验证结果。
+- 新增 `ops/tests/release-scripts-sim.sh`，以伪 `docker`/`curl` 覆盖首次发布、升级、升级失败自动回退、回退上一版本、显式回滚与确认保护。
+- 新增 [发布自动化与回滚](ops/operations/release-automation.md) 运维文档，并更新部署、容量和 README 文档。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`，全量 **183 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：`/actuator/info` 暴露 `build.artifact=openrouter-relay` 与实际版本。
+- Maven 以 `-Drevision=2.4.0` 打包成功，生成 `openrouter-relay-2.4.0.jar`。
+- Shell/PowerShell 语法检查：全部既有与新增脚本通过；5 个 GitHub Actions YAML、Compose、Prometheus/Alert 配置通过 YAML 解析。
+- `docker compose --env-file ops/docker/.env.example config --quiet` 通过。
+- 发布/回滚端到端模拟通过：首次发布 1.0.0、升级 2.0.0、部署 3.0.0 健康失败后自动回退 2.0.0、回退上一版本 1.0.0、显式回滚 2.5.0、无确认退出码 2。
+- PostgreSQL 备份演练脚本通过桩命令验证 dump→checksum→临时库恢复→逐表行数比对→临时库清理全链路；CI 使用真实 `postgres:16-alpine` 服务执行。
+- SQLite 备份演练真实执行成功：备份 86,016 字节、恢复文件 SHA-256 一致、模型快照校验通过，临时目录已清理。
+
+### 四、真实版本与运行验证
+
+- 启动 `openrouter-relay-2.4.0.jar` 隔离实例，使用独立 SQLite 与随机端口，上游密钥未注入。
+- `/healthz` 返回 200，`/actuator/health` 返回 `UP`，`/actuator/prometheus` 返回 200。
+- `/actuator/info` 返回 `build.artifact=openrouter-relay`、`build.version=2.4.0`，与 JAR 文件名一致。
+- 验证用临时进程与目录已清理。
+- 当前环境 Docker daemon 未运行，未执行真实镜像 build/push；GitHub Actions 的 GHCR 推送、Environment 审批和 SSH 部署需在配置仓库 Secrets 与目标主机后启用。
+
+### 五、后续方向
+
+1. **运维自动化增强**：生产巡检脚本、告警自愈流程、定时任务模板与演练失败告警。
+2. **调度与容量优化**：结合真实流量数据优化模型权重、并发与上下文成本。
+3. **长周期数据治理**：为管理审计、切换审计和归档数据提供保留策略与统计报表。
+
+---
+
+## 2026-12-20：调度规则运维化
+
+### 一、阶段判断
+
+- 上一轮切换审计增强完成后全量测试为 170 项全绿，后续优先级最高项为调度规则运维化。
+- 现有六条评分规则权重硬编码在代码中，无法按实例运维；缺少灰度发布能力，也无法解释同一请求为何选中某个模型。
+- 本轮在不改变默认调度结果、不引入额外中间件的前提下，将内置规则配置持久化到数据库，并让真实调度与解释接口共用同一过滤、评分和排序逻辑。
+
+### 二、已实现能力
+
+- 新增 `relay_scheduling_rules` 表与 `SchedulingRuleEntity`，持久化 `base_weight`、`canary_weight`、`canary_percent`、`enabled`、描述与创建/更新时间。
+- 新增 `SchedulingRuleService`：未配置规则继续使用代码默认权重；管理员更新立即失效本实例缓存，多实例最多延迟 15 秒；删除覆写即恢复代码默认值。
+- 权重范围校验为 `0` 到 `100`；`enabled=false` 时该规则有效权重为 `0`；`canaryWeight` 为空时灰度阶段沿用基础权重。
+- 灰度分流使用 SHA-256 将“API Key + 模型池 + 请求类型”稳定映射到 `0..9999` 桶；`canaryPercent` 为 `0` 时全部走基础权重，`100` 时全部走灰度权重，多实例结果一致。
+- `QuotaHealthSchedulerStrategy` 新增 `ExplainableSchedulerStrategy` 实现；`choose` 与 `explain` 共用同一资格过滤（健康、冷却、优先级、额度）与评分排序，避免解释结果漂移。
+- 解释结果包含：请求上下文与有效策略、灰度桶、选中模型、候选数与可用数、每个候选的排除原因/当日用量/总分，以及每条规则的原始分、裁剪分、基础权重、灰度权重、有效权重、是否命中灰度和贡献值。
+- 管理员接口：
+  - `GET /v1/admin/scheduling/rules`：列出六条内置规则与当前覆写状态。
+  - `GET /v1/admin/scheduling/rules/{name}`：查询单条规则有效配置。
+  - `PUT /v1/admin/scheduling/rules/{name}`：设置基础权重、灰度权重、灰度比例、启停和描述。
+  - `DELETE /v1/admin/scheduling/rules/{name}`：删除覆写并恢复默认配置。
+  - `GET /v1/admin/scheduling/explain`：按 `pool`、`apiKeyId`、`tokenEstimate`、`requestedPriority`、`requestedWeight`、`tools`、`streaming`、`maxOutputTokens` 返回运行时调度解释。
+- 规则更新与重置写入统一管理审计，动作分别为 `scheduling_rule.upsert`、`scheduling_rule.reset`，目标类型 `SCHEDULING_RULE`。
+- 新增配置 `relay.scheduling.rule-cache-seconds`，默认 `15`；既有 `SchedulerStrategy`、`ModelScoringRule` 和自定义规则构造路径保持兼容。
+
+### 三、自动化验证
+
+- 使用 Maven Wrapper 与 IntelliJ 捆绑 JDK 21 运行 `mvnw.cmd clean test`。
+- 全量测试 **182 项，失败 0，错误 0，`BUILD SUCCESS`**。
+- 新增覆盖：默认规则列表、配置更新与缓存失效、重置恢复默认、0%/100%/边界灰度分流、稳定分桶、禁用规则零权重、非法规则与参数校验。
+- 新增覆盖：规则权重改变模型选择、调度选择与解释结果一致、规则分项贡献与排除原因。
+- 新增覆盖：管理员权限隔离、规则更新参数映射、管理审计、解释响应映射与 tokenEstimate 校验。
+- 新增真实 SQLite 集成覆盖：规则覆写落库、灰度解析、恢复基础权重及重置清理。
+
+### 四、真实在线回归
+
+- 在隔离临时目录启动最新打包 Jar 与独立 SQLite 数据库，OpenRouter Key 仅通过进程环境注入，未写入项目配置或日志。
+- 管理员注册后可访问规则接口；真实刷新启用 12 个免费文本模型，规则列表返回 6 条内置规则，`model_cost` 默认权重为 1.5。
+- 将 `model_cost` 更新为基础权重 `0`、灰度权重 `10`、灰度比例 `100%`；解释接口返回灰度桶 `1254`、`canaryApplied=true`、有效权重 `10`，选中 `~z-ai/glm-latest:free`。
+- 使用同一管理员 Key 发起真实自动路由聊天，实际返回模型与解释选择一致，`x_relay.switched=false`、`quota_used=85`。
+- 普通用户访问调度规则接口返回 `403`。
+- 强制停止并重启服务后重新读取规则，`model_cost` 仍保持 `overridden=true`、基础权重 `0`、灰度权重 `10`，证明 SQLite 持久化有效。
+- 将灰度比例调整为 `0%` 后解释返回 `canaryApplied=false`、有效权重 `0`；删除覆写后恢复默认权重 `1.5` 且不再命中灰度。
+- 管理审计查询同时包含 `scheduling_rule.upsert` 与 `scheduling_rule.reset`。
+- 在线验证使用的临时服务、SQLite、模型快照、用户数据和临时脚本均已清理，上游密钥未落盘。
+
+### 五、后续方向
+
+1. **发布自动化**：补充镜像版本标签、发布回滚流水线和自动备份演练。
+2. **运维自动化**：补充自动备份、恢复演练、告警自愈和巡检脚本。
+3. **调度与容量优化**：结合真实流量数据继续优化模型权重、并发与上下文成本。
+4. **长周期数据治理**：为管理审计、切换审计和归档数据提供保留策略与统计报表。
 
 ---
 

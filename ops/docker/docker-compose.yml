@@ -22,7 +22,12 @@ services:
     build:
       context: ../..
       dockerfile: ops/docker/Dockerfile
-    image: openrouter-relay:local
+      args:
+        VERSION: ${RELAY_VERSION:-1.0.0-SNAPSHOT}
+        VCS_REF: ${RELAY_VCS_REF:-local}
+        BUILD_DATE: ${RELAY_BUILD_DATE:-unknown}
+        SOURCE_URL: ${RELAY_SOURCE_URL:-https://github.com/oldcarp/openrouterZhoZhuan}
+    image: ${RELAY_IMAGE:-openrouter-relay:local}
     restart: unless-stopped
     depends_on:
       postgres:

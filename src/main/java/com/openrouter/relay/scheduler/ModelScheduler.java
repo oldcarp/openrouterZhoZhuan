@@ -1,13 +1,16 @@
 package com.openrouter.relay.scheduler;
 
+import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.ModelInfo;
 import com.openrouter.relay.model.ModelRegistry;
 import com.openrouter.relay.policy.EffectivePolicy;
 import com.openrouter.relay.policy.PolicyResolver;
 import com.openrouter.relay.quota.QuotaLedger;
 import com.openrouter.relay.scheduler.strategy.ContextAwareSchedulerStrategy;
+import com.openrouter.relay.scheduler.strategy.ExplainableSchedulerStrategy;
 import com.openrouter.relay.scheduler.strategy.SchedulerStrategy;
 import com.openrouter.relay.scheduler.strategy.SchedulingContext;
+import com.openrouter.relay.scheduler.strategy.SchedulingExplanation;
 import com.openrouter.relay.scheduler.strategy.SchedulingHints;
 
 import java.util.List;
@@ -51,20 +54,26 @@ public class ModelScheduler {
     public ModelInfo chooseForRequest(String pool, String apiKeyId, int tokenEstimate,
                                       Integer requestedPriority, Double requestedWeight,
                                       SchedulingHints hints) {
-        int priorityLimit = effectivePriority(apiKeyId, requestedPriority);
-        double weight = effectiveWeight(apiKeyId, requestedWeight);
-        SchedulingHints resolvedHints = hints == null ? SchedulingHints.defaults() : hints;
-        int outputTokens = resolvedHints.maxOutputTokens() == null
-                ? 0 : Math.max(0, resolvedHints.maxOutputTokens());
-        long requiredContext = (long) tokenEstimate + outputTokens;
-        int requiredContextTokens = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, requiredContext));
-        SchedulingContext context = new SchedulingContext(pool, apiKeyId, tokenEstimate,
-                priorityLimit, weight, requiredContextTokens, resolvedHints.requestType());
+        SchedulingContext context = contextForRequest(pool, apiKeyId, tokenEstimate,
+                requestedPriority, requestedWeight, hints);
         if (schedulerStrategy instanceof ContextAwareSchedulerStrategy contextAware) {
             List<ModelInfo> candidates = modelRegistry.listByPool(pool);
             return contextAware.choose(candidates, quotaLedger, apiKeyId, context);
         }
-        return choose(pool, apiKeyId, tokenEstimate, priorityLimit, weight);
+        return choose(pool, apiKeyId, tokenEstimate,
+                context.requiredPriority(), context.requestWeight());
+    }
+
+    public SchedulingExplanation explainForRequest(String pool, String apiKeyId, int tokenEstimate,
+                                                    Integer requestedPriority, Double requestedWeight,
+                                                    SchedulingHints hints) {
+        if (!(schedulerStrategy instanceof ExplainableSchedulerStrategy explainable)) {
+            throw ApiException.unavailable("当前调度策略不支持运行时解释");
+        }
+        SchedulingContext context = contextForRequest(pool, apiKeyId, tokenEstimate,
+                requestedPriority, requestedWeight, hints);
+        List<ModelInfo> candidates = modelRegistry.listByPool(pool);
+        return explainable.explain(candidates, quotaLedger, apiKeyId, context);
     }
 
     public int effectivePriority(String apiKeyId, Integer requestedPriority) {
@@ -87,6 +96,20 @@ public class ModelScheduler {
 
     public QuotaLedger quotaLedger() {
         return quotaLedger;
+    }
+
+    private SchedulingContext contextForRequest(String pool, String apiKeyId, int tokenEstimate,
+                                                Integer requestedPriority, Double requestedWeight,
+                                                SchedulingHints hints) {
+        int priorityLimit = effectivePriority(apiKeyId, requestedPriority);
+        double weight = effectiveWeight(apiKeyId, requestedWeight);
+        SchedulingHints resolvedHints = hints == null ? SchedulingHints.defaults() : hints;
+        int outputTokens = resolvedHints.maxOutputTokens() == null
+                ? 0 : Math.max(0, resolvedHints.maxOutputTokens());
+        long requiredContext = (long) tokenEstimate + outputTokens;
+        int requiredContextTokens = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, requiredContext));
+        return new SchedulingContext(pool, apiKeyId, tokenEstimate,
+                priorityLimit, weight, requiredContextTokens, resolvedHints.requestType());
     }
 
     private EffectivePolicy effectivePolicy(String apiKeyId) {

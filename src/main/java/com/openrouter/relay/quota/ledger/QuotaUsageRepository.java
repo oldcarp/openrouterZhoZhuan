@@ -10,4 +10,6 @@ public interface QuotaUsageRepository extends JpaRepository<QuotaUsageEntity, St
     Optional<QuotaUsageEntity> findByApiKeyIdAndModelIdAndDate(String apiKeyId, String modelId, LocalDate date);
 
     List<QuotaUsageEntity> findByApiKeyIdAndDate(String apiKeyId, LocalDate date);
+
+    List<QuotaUsageEntity> findByDateGreaterThanEqual(LocalDate from);
 }

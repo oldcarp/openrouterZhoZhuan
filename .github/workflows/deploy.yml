@@ -1,0 +1,101 @@
+name: Deploy Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v, for example 1.2.3"
+        required: true
+        type: string
+      digest:
+        description: "Optional sha256 digest for immutable deployment"
+        required: false
+        type: string
+      reason:
+        description: "Change or approval reference"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: relay-production-release
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      VERSION: ${{ inputs.version }}
+      DIGEST: ${{ inputs.digest }}
+      REASON: ${{ inputs.reason }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      PRE_DEPLOY_BACKUP_COMMAND: ${{ secrets.DEPLOY_PRE_BACKUP_COMMAND }}
+    steps:
+      - name: Validate change request
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
+          if [[ -n "$DIGEST" && ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid digest: $DIGEST" >&2
+            exit 1
+          fi
+          [[ -n "$REASON" && ${#REASON} -le 200 ]] || { echo "A change reason of at most 200 characters is required" >&2; exit 1; }
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            [[ -n "${!name:-}" ]] || { echo "Missing deployment secret: $name" >&2; exit 1; }
+          done
+          DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]] || { echo "Invalid DEPLOY_PORT" >&2; exit 1; }
+          echo "Approved request: $REASON"
+      - name: Configure SSH
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          chmod 644 "$HOME/.ssh/known_hosts"
+      - name: Deploy immutable image
+        run: |
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/openrouter-relay:${VERSION}"
+          if [[ -n "$DIGEST" ]]; then
+            image="${image}@${DIGEST}"
+          fi
+          port="${DEPLOY_PORT:-22}"
+          remote_script="$(cat <<EOF
+          set -Eeuo pipefail
+          cd $(printf '%q' "$DEPLOY_PATH")
+          git fetch origin --tags --prune
+          git checkout --detach $(printf '%q' "$GITHUB_SHA")
+          export RELAY_IMAGE=$(printf '%q' "$image")
+          export EXPECTED_VERSION=$(printf '%q' "$VERSION")
+          release_revision="\$(git rev-list -n 1 "v\${EXPECTED_VERSION}")"
+          export EXPECTED_REVISION="\$release_revision"
+          export PRE_DEPLOY_BACKUP_COMMAND=$(printf '%q' "${PRE_DEPLOY_BACKUP_COMMAND:-}")
+          bash ops/scripts/deploy-release.sh
+          EOF
+          )"
+          printf '%s\n' "$remote_script" | ssh \
+            -i "$HOME/.ssh/deploy_key" \
+            -p "$port" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" "bash -s"
+      - name: Publish deployment summary
+        run: |
+          {
+            echo "### Deployment completed"
+            echo ""
+            echo "- Version: \`${VERSION}\`"
+            echo "- Digest: \`${DIGEST:-tag resolved on host}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Approval reference: ${REASON}"
+          } >> "$GITHUB_STEP_SUMMARY"

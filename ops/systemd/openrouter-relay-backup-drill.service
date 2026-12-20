@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenRouter Relay PostgreSQL backup restore drill
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=relay-ops
+Group=relay-ops
+WorkingDirectory=/opt/openrouter-relay
+EnvironmentFile=/etc/openrouter-relay/ops.env
+ExecStart=/bin/bash /opt/openrouter-relay/ops/scripts/run-with-alert.sh postgres-backup-drill /bin/bash /opt/openrouter-relay/ops/scripts/drill-backup-postgres.sh
+TimeoutStartSec=7200
+PrivateTmp=true
+NoNewPrivileges=true

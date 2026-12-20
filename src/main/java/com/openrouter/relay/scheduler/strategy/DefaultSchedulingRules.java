@@ -1,6 +1,7 @@
 package com.openrouter.relay.scheduler.strategy;
 
 import com.openrouter.relay.model.ModelInfo;
+import com.openrouter.relay.traffic.ModelTrafficProfileProvider;
 
 import java.util.List;
 
@@ -13,12 +14,17 @@ public final class DefaultSchedulingRules {
     }
 
     public static List<ModelScoringRule> create() {
+        return create(ModelTrafficProfileProvider.NONE);
+    }
+
+    public static List<ModelScoringRule> create(ModelTrafficProfileProvider trafficProfileProvider) {
         return List.of(
                 new QuotaUsageScoreRule(),
                 new HealthScoreRule(),
                 new PriorityScoreRule(),
                 new ContextFitScoreRule(),
                 new ModelCostScoreRule(),
+                new TrafficPerformanceScoreRule(trafficProfileProvider),
                 new RequestTypeScoreRule());
     }
 
@@ -142,6 +148,31 @@ public final class DefaultSchedulingRules {
                 return Boolean.TRUE.equals(model.getTools()) ? 0.0D : 1.0D;
             }
             return 0.0D;
+        }
+    }
+
+    public static final class TrafficPerformanceScoreRule implements ModelScoringRule {
+
+        private final ModelTrafficProfileProvider trafficProfileProvider;
+
+        public TrafficPerformanceScoreRule(ModelTrafficProfileProvider trafficProfileProvider) {
+            this.trafficProfileProvider = trafficProfileProvider == null
+                    ? ModelTrafficProfileProvider.NONE : trafficProfileProvider;
+        }
+
+        @Override
+        public String name() {
+            return "traffic_performance";
+        }
+
+        @Override
+        public double weight() {
+            return 1.0D;
+        }
+
+        @Override
+        public double score(ModelInfo model, SchedulingContext context, int usedToday) {
+            return clamp(trafficProfileProvider.trafficScore(model.getId(), context));
         }
     }
 

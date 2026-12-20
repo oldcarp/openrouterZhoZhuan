@@ -152,6 +152,8 @@ public class ModelSwitchOrchestrator {
                 .tools(request.getTools())
                 .stream(request.getStream())
                 .metadata(request.getMetadata())
+                .calibrationExperimentId(request.getCalibrationExperimentId())
+                .calibrationExperimentVariant(request.getCalibrationExperimentVariant())
                 .build();
     }
 

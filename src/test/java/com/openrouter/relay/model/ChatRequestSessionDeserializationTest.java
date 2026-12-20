@@ -18,4 +18,22 @@ class ChatRequestSessionDeserializationTest {
         assertThat(request.getSessionId()).isEqualTo("s-existing");
         assertThat(request.getMessages()).hasSize(1);
     }
+
+    @Test
+    void keepsCalibrationAssignmentInternalToRelay() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        ChatRequest request = ChatRequest.builder()
+                .model("auto")
+                .calibrationExperimentId("exp-1")
+                .calibrationExperimentVariant("TREATMENT")
+                .build();
+
+        String json = mapper.writeValueAsString(request);
+
+        assertThat(json).doesNotContain("calibrationExperiment");
+        ChatRequest parsed = mapper.readValue(
+                "{\"model\":\"auto\",\"calibrationExperimentId\":\"client\",\"messages\":[]}",
+                ChatRequest.class);
+        assertThat(parsed.getCalibrationExperimentId()).isNull();
+    }
 }

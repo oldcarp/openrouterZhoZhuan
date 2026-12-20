@@ -43,7 +43,18 @@
 | 第十六阶段：部署与容量治理 | Docker/Compose、优雅停机、备份恢复、容量规划、告警 Runbook | 已完成 | 支持标准化部署与运维 |
 | 第十七阶段：管理接口 | 模型禁用/启用、优先级/降级、冷却、额度调整/重置与审计 | 已完成 | 支持在线模型与额度治理 |
 | 第十八阶段：切换审计增强 | 切换上下文字段、多条件过滤、分页、聚合统计与用户范围隔离 | 已完成 | 支持切换审计查询与运营分析 |
-| 当前状态 | 完整生产运维版本 | 可用版本 | 剩余为规则运维化、发布自动化与长周期数据治理 |
+| 第十九阶段：调度规则运维化 | 规则权重持久化、灰度权重/比例、管理员规则接口与运行时解释 | 已完成 | 支持内置评分规则在线灰度与解释 |
+| 第二十阶段：发布自动化 | 语义化版本、OCI 镜像标签、多架构发布、审批部署/回滚、自动回退与备份演练 | 已完成 | 支持标签发布与可回滚交付 |
+| 第二十一阶段：运维自动化增强 | 生产巡检、安全自愈、Webhook 失败通知、systemd 定时模板与演练失败告警 | 已完成 | 支持受控自愈与自动巡检 |
+| 第二十二阶段：真实流量调度与容量优化 | 每日模型流量原子统计、流量性能评分、容量/上下文/权重建议 | 已完成 | 支持真实流量驱动优化 |
+| 第二十三阶段：长周期数据治理 | 十类数据保留策略、分批清理、dry-run、自动调度与治理报表 | 已完成 | 支持长期运行数据生命周期管理 |
+| 第二十四阶段：生产阈值校准 | 运行指标/事件持久化、校准报告、告警/并发/上下文/保留期建议 | 已完成 | 支持基于真实运维证据的参数校准 |
+| 第二十五阶段：细粒度流量与容量预测 | 池/请求类型画像、上下文感知评分、趋势预测与并发风险 | 已完成 | 支持按工作负载画像和未来容量预测 |
+| 第二十六阶段：治理报表增强 | 周期趋势对比、容量预测嵌入、保留策略建议与 CSV/JSONL 导出 | 已完成 | 支持治理数据长期趋势分析与安全导出 |
+| 第二十七阶段：自动校准实验 | 调度权重小流量 A/B、观察窗口、分组指标、守卫自动回滚、漂移保护与人工采纳 | 已完成 | 支持严格灰度与可回滚的参数实验闭环 |
+| 第二十八阶段：小时级流量模型 | 小时级维度原子统计、时间段画像、峰值定位、95% 近似预测区间与治理扩展 | 已完成 | 支持日内流量画像与未来小时容量预测 |
+| 第二十九阶段：治理报表运维化 | 定时/手动快照、历史差异、内置 HTML/SVG 可视化、下载与本地/S3 归档 | 已完成 | 支持治理报表周期留存、可视复盘和对象存储归档 |
+| 当前状态 | 完整生产运维版本 | 可用版本 | 剩余为校准实验复盘增强与小时级 Token/成本模型 |
 
 ## 三、已实现能力
 
@@ -221,7 +232,7 @@
   - `PUT /v1/admin/keys/{keyId}/rate-limit`
 - 新增 `management_audit` 表与 `ManagementAuditService`，记录操作者 user/API Key、动作、目标类型/ID、JSON 详情和时间。
 - `GET /v1/admin/audit` 支持 `actorUserId`、`action`、`targetType` 分页过滤；管理员权限校验。
-- 已接入审计的写操作：API Key 创建/吊销/启用/过期/限流修改、策略 upsert/delete、用户租户调整、归档恢复/清理、手动模型刷新。审计详情不包含 token、原始 Key 或 key hash。
+- 已接入审计的写操作：API Key 创建/吊销/启用/过期/限流修改、策略 upsert/delete、用户租户调整、归档恢复/清理、手动模型刷新、调度规则更新/重置。审计详情不包含 token、原始 Key 或 key hash。
 ### 3.13 可插拔调度策略
 
 - 保持 `SchedulerStrategy` 原接口不变，新增 `ContextAwareSchedulerStrategy` 扩展接口和 `SchedulingContext`。
@@ -231,7 +242,7 @@
   - `STANDARD`：普通非工具请求
 - 所需上下文 token = 输入 token 估算 + `max_tokens`；`ContextFitScoreRule` 优先足够且不过度超配的模型，上下文不足时施加惩罚。
 - `ModelScoringRule` 返回 0–1 分项得分（越低越优），由权重聚合；`QuotaHealthSchedulerStrategy` 支持传入自定义规则列表。
-- `DefaultSchedulingRules`：额度使用（权重 1.0）、健康（2.0）、优先级（0.5）、上下文贴合（1.5）、模型成本（1.5）、请求类型（1.0）。
+- `DefaultSchedulingRules`：额度使用（权重 1.0）、健康（2.0）、优先级（0.5）、上下文贴合（1.5）、模型成本（1.5）、流量性能（1.0）、请求类型（1.0）。
 - 模型新增 `inputCost`、`outputCost`（USD/token），每日刷新解析 OpenRouter `pricing.prompt/completion`，并在模型表、`ModelInfo` 和 `/v1/models` 中暴露。
 - `ModelScheduler` 对旧 `SchedulerStrategy` 实现继续走旧调用路径，对上下文感知策略传递完整 `SchedulingContext`。
 ### 3.14 部署与容量治理
@@ -271,15 +282,215 @@
 - 普通用户的列表、分页和统计接口均强制限定本人 `userId`；管理员可查看全量并按任意用户或 API Key 过滤。
 - `from`/`to` 使用 ISO-8601 本地日期时间，格式错误或 `from > to` 返回 400；旧 `GET /v1/switches` 列表结构保持兼容。
 - `model_switches` 新增可空列与 `user_id`、`api_key_id`、`reason` 索引，支持旧 SQLite 库自动升级。
+
+### 3.17 调度规则运维化
+
+- 新增 `relay_scheduling_rules` 表，保存规则名称、基础权重、灰度权重、灰度比例、启停、描述与时间戳；未配置时继续使用 `DefaultSchedulingRules` 的代码默认值。
+- 支持的内置规则：`quota_usage`、`health`、`priority`、`context_fit`、`model_cost`、`traffic_performance`、`request_type`；权重范围 `0–100`，`enabled=false` 时有效权重为 0。
+- 灰度采用稳定分桶：以 `API Key + 模型池 + 请求类型` 经 SHA-256 映射到 `0..9999`；`canaryPercent=0` 使用基础权重，`100` 使用灰度权重，中间值按比例命中，多实例结果一致。
+- 规则覆写每实例缓存 15 秒，由 `relay.scheduling.rule-cache-seconds` 调整；本实例更新/重置后立即失效，其他实例最多延迟一个缓存周期生效。
+- 管理员接口（`ADMIN`）：
+  - `GET /v1/admin/scheduling/rules`
+  - `GET /v1/admin/scheduling/rules/{name}`
+  - `PUT /v1/admin/scheduling/rules/{name}`：`baseWeight`、`canaryWeight`、`canaryPercent`、`enabled`、`description`
+  - `DELETE /v1/admin/scheduling/rules/{name}`：删除覆写并恢复默认配置
+  - `GET /v1/admin/scheduling/explain`：参数包括 `pool`、`apiKeyId`、`tokenEstimate`、`requestedPriority`、`requestedWeight`、`tools`、`streaming`、`maxOutputTokens`
+- `QuotaHealthSchedulerStrategy` 通过 `ExplainableSchedulerStrategy` 让 `choose` 与 `explain` 共用资格过滤、评分和排序逻辑。
+- 解释响应包含请求上下文/有效策略、灰度桶、选中模型、候选/可用数量，以及每个候选的判断：`eligible`、`exclusionReason`、`usedToday`、`totalScore`、规则分项 `rawScore`、`clampedScore`、`baseWeight`、`canaryWeight`、`effectiveWeight`、`canaryApplied`、`contribution`。
+- 规则更新与重置分别记录 `scheduling_rule.upsert`、`scheduling_rule.reset` 管理审计，目标类型为 `SCHEDULING_RULE`。
+- `SchedulerStrategy`、`ModelScoringRule` 与自定义规则列表构造方式保持兼容；规则实现本身仍由代码/Bean 提供。
+
+### 3.18 发布自动化与备份演练
+
+- Maven 使用 CI-friendly `revision`（默认 `1.0.0-SNAPSHOT`），标签发布注入 `-Drevision=X.Y.Z`；Spring Boot 生成 `META-INF/build-info.properties`，`/actuator/info` 返回 `build.artifact`、`build.version`、`build.time`。
+- Dockerfile 将 `VERSION`、`VCS_REF`、`BUILD_DATE`、`SOURCE_URL` 写入 OCI 标签，并将 `VERSION` 传入 Maven 构建阶段；Compose 支持 `RELAY_IMAGE` 覆盖完整镜像引用。
+- 提交 `.mvn/wrapper/maven-wrapper.jar` 并修复 `mvnw`/`mvnw.cmd` 路径；Windows 优先 IntelliJ JDK 21，Linux/CI 使用 `JAVA_HOME` 或 PATH。
+- `.github/workflows/ci.yml`：
+  - `mvnw clean test`；
+  - `ops/tests/release-scripts-sim.sh` 发布/回滚模拟；
+  - 无推送 Docker build 及 OCI 版本标签校验；
+  - PostgreSQL/SQLite 备份恢复演练。
+- `.github/workflows/release.yml`：
+  - `vX.Y.Z` 标签校验，使用对应 `revision` 运行测试并打包；
+  - 输出 JAR `SHA256SUMS`、多架构 `linux/amd64/arm64` GHCR 镜像；
+  - 生成 `X.Y.Z`、`X.Y`、`X`、`sha-*` 标签、SBOM、Provenance、镜像摘要与 GitHub Release；
+  - 包发布使用 `release` Environment 审批。
+- `.github/workflows/deploy.yml`：输入版本/可选摘要/审批原因，`production` Environment 审批后通过 SSH 在目标主机检出脚本并发布；按 `v<version>` 标签推导 revision，校验镜像 OCI 标签与运行版本。
+- `.github/workflows/rollback.yml`：`production` Environment 审批，回退到 `previous.env` 或指定版本/摘要；目标版本按对应发布标签计算 revision。
+- `release-common.sh`、`deploy-release.sh`、`rollback-release.sh`：
+  - 发布锁、状态文件原子替换（`current.env`/`previous.env`）、发布历史；
+  - 可选 `PRE_DEPLOY_BACKUP_COMMAND`；
+  - 校验 `/healthz`、`/actuator/health`、`/actuator/info` 版本和 `/actuator/prometheus`；
+  - 发布失败自动恢复上一成功镜像；回滚需 `--yes` 或 `ROLLBACK_CONFIRM=yes`。
+- `drill-backup-postgres.sh`：调用既有备份/恢复脚本，恢复至唯一临时库，比对 public 表列表与逐表行数，退出时清理临时库；支持 `DRILL_CHECK_ROW_COUNTS`、`DRILL_ALLOW_EMPTY_DB`。
+- `drill-backup-sqlite.ps1`：在隔离临时目录执行备份/恢复、SHA-256 比对、存在 `sqlite3` 时 `PRAGMA integrity_check`，并校验模型快照。
+- `.github/workflows/backup-drill.yml` 每周自动运行 PostgreSQL 与 SQLite 备份演练。
+- 完整操作说明见 [发布自动化与回滚](ops/operations/release-automation.md)。
+
+### 3.19 运维自动化与安全自愈
+
+- `inspect-production.sh`：
+  - 检查 `/healthz`、`/actuator/health`、`/actuator/info`（可选 `EXPECTED_VERSION`）、`/actuator/prometheus` 基础指标与 `relay_alert_active`。
+  - 可选校验 `/v1/admin/alerts`、磁盘使用率和 Docker Compose 服务状态。
+  - 输出结构化检查项与汇总，状态码 `0=healthy`、`1=degraded`、`2=failed`。
+- `self-heal.sh`：
+  - 默认 `HEAL_ENABLE=no`；仅在连续基础健康失败达到 `HEAL_FAILURE_THRESHOLD` 后执行 `RESTART_COMMAND`。
+  - 支持 `HEAL_COOLDOWN_SECONDS`、`HEAL_MAX_RESTARTS`、`HEAL_WINDOW_SECONDS`、命令超时、健康等待、文件锁与 `HEAL_STATE_DIR/state.env` 状态持久化。
+  - 恢复失败/达到重启上限/禁用保护触发时退出 2；不自动调整并发、模型权重、限流或冷却策略。
+- `notify.sh`：通用 Webhook JSON，包含 `text`/`content`/`message` 与事件/状态/主机信息；支持可选 Bearer Token、dry-run、未配置 URL 时安全跳过。
+- `run-with-alert.sh`：包装巡检、自愈、备份与恢复演练命令，非 0 退出时发送失败通知并保留原始退出码。
+- `ops/systemd/`：巡检（5 分钟）、自愈检查（1 分钟）、PostgreSQL 备份（每日 03:15）、恢复演练（每周日 04:30）的 service/timer 模板；默认使用 `relay-ops` 用户与 `/etc/openrouter-relay/ops.env`。
+- GitHub Actions `Backup Drill` 失败步骤调用 `notify.sh`，读取 `OPS_ALERT_WEBHOOK_URL` / `OPS_ALERT_WEBHOOK_TOKEN` Secrets。
+- CI 新增 `ops/tests/ops-automation-sim.sh`；完整操作见 [运维自动化与自愈](ops/operations/ops-automation.md) 与 [systemd 模板](ops/systemd/README.md)。
+
+### 3.20 真实流量调度与容量优化
+
+- 新增 `model_traffic_daily` 表，按日期+模型记录 `attempts`、`successes`、`failures`、`rate_limited`、`region_blocked`、`timeouts`、累计/最大延迟和更新时间；确定性主键、数据库原子增量，兼容 SQLite/PostgreSQL 多实例。
+- `TrafficRecordingProviderAdapter` 在 `ProviderAdapter` 外层透明记录聊天与流式上游尝试，覆盖自动路由、指定模型、回退和视觉翻译；模型目录/探针不计入用户流量。流式延迟记录到首字节（TTFB）。
+- 新增 `ModelTrafficStatsService`：写入失败不影响业务请求；最近 N 天画像使用 Caffeine 缓存，本实例写入后立即失效，多实例最多延迟 `relay.traffic.cache-seconds`。
+- `traffic_performance` 成为第七条内置评分规则（默认权重 1.0）：
+  - 无样本返回中性分 `0.5`；
+  - 根据样本置信度平滑，综合失败率、429、区域限制、超时与平均延迟；
+  - 可通过既有规则权重/灰度接口调整影响力，并在调度解释中返回分项。
+- 新增管理员容量顾问 `GET /v1/admin/capacity/report?days=7`：
+  - 聚合最近 N 天流量与 `api_key_quotas` 的 token/请求数；
+  - 返回总体成功率、失败率、429 率、平均延迟、理论 RPM、token 与逐模型画像；
+  - 建议 `relay.upstream-concurrency.max-requests`、`relay.context.recent-messages`、`traffic_performance` 权重及原因；
+  - 建议仅输出，不自动变更配置。
+- 新增配置：`relay.traffic.window-days`、`cache-seconds`、`min-samples`、`latency-target-millis`，`relay.capacity.target-tokens-per-request`、`max-recommended-concurrency`。
+- 容量规划 Runbook 增加基于真实流量报告的使用方式和建议规则。
+
+### 3.21 长周期数据治理
+
+- 统一治理十类数据：`management_audit`（默认365天）、`model_switches`（180天）、`model_traffic_daily`（90天）、`model_traffic_breakdown_daily`（90天）、`model_traffic_hourly`（30天）、`api_key_quotas`（180天）、`operational_events`（90天）、`operational_metrics_daily`（365天）、`archived_sessions`（90天）、`governance_report_snapshots`（180天）；`0` 表示永久保留。
+- 新增 `DataGovernanceService`：
+  - 管理员报表聚合数据集总量/超期量/时间范围、审计动作、切换原因/状态、逐模型流量、额度 token/请求和归档会话模型/消息统计。
+  - 清理采用固定白名单表/列、按 `batch-size` 分批删除，受 `max-batches` 保护；达到上限且仍有数据时返回 `truncated`，后续周期继续。
+  - `dryRun` 只统计不删除；实际清理成功后由控制器写入 `governance.cleanup` 管理审计。
+  - 实际清理/自动清理通过 `data-governance-cleanup` 分布式任务租约执行；手动清理遇到任务占用返回 409。
+- 新增管理员接口：
+  - `GET /v1/admin/governance/report`
+  - `POST /v1/admin/governance/cleanup?dryRun=true|false`（默认 `true`）
+- 新增 `DataGovernanceScheduler` 默认每日执行，支持 `relay.governance.*` 配置项和 `enabled` 开关。
+- 活跃会话仍由 `SessionRetentionScheduler` 管理；治理清理只删除超过归档保留期的 `archived_sessions`，不清活跃会话。
+- 新增 [长周期数据治理](ops/operations/data-governance.md) 文档并更新运维入口与容量规划。
+
+### 3.22 生产阈值校准
+
+- 新增 `operational_metrics_daily` 每日运行指标表，记录入口请求/限流、队列拒绝、聊天请求/失败、上游尝试/失败、切换、429 冷却与退避；`RelayMetrics` 通过 `OperationalMetricsRecorder` 透明持久化，原有构造器兼容，共享并发闸门拒绝也接入。
+- 新增运维事件表与服务：
+  - `POST /v1/admin/operations/events` 记录 `eventType/status/source/occurredAt/details`；
+  - `GET /v1/admin/operations/events/summary?days=7` 返回按类型/状态汇总；
+  - 事件类型/状态校验、时间与16KB详情限制。
+- 新增 `report-event.sh`，并在 `run-with-alert.sh` 中通过 `OPS_EVENT_URL` / `RELAY_ADMIN_API_KEY` 自动上报巡检、自愈、备份和演练结果；上报失败不掩盖原命令退出码。
+- 新增 `ThresholdCalibrationService` 与管理员接口 `GET /v1/admin/calibration/report?days=7`：
+  - 聚合每日运行指标、运维事件、容量报告、治理积压和当前告警状态；
+  - 输出并发、上下文、流量规则权重、五类告警阈值、最小样本和流量保留期共10类建议；
+  - 建议包含当前/建议值、置信度、原因、证据、应用方式和安全说明；
+  - 样本不足不调整；观测比率高于当前阈值时禁止放宽；低比率时单次最多收紧50%；不自动应用配置。
+- 运维事件和运行指标纳入数据治理（共7类数据集），GitHub 备份演练成功/失败可按可选 Secrets 上报事件。
+- 新增 [生产阈值校准](ops/operations/threshold-calibration.md) 文档。
+
+### 3.23 细粒度流量画像与容量预测
+
+- 新增 `model_traffic_breakdown_daily`，按 `date + model + pool + request_type` 原子记录与全局表相同的 attempts/success/failure/429/区域/超时/延迟指标；全局 `model_traffic_daily` 保留兼容。
+- `TrafficRecordingProviderAdapter` 从模型 `modality` 与请求 tools/stream 推导 `pool`、请求类型并同时写全局/维度统计。
+- `traffic_performance` 评分改为上下文感知：
+  - 优先使用同模型、同池、同请求类型画像；
+  - 样本不足时按 `specificAttempts / minSamples` 与全局画像平滑融合；
+  - 无维度样本时回退全局，均无样本保持0.5。
+- 新增容量预测 `GET /v1/admin/capacity/forecast?days=14&horizonDays=7`：
+  - 连续日序列补齐0，对每日 attempts/tokens 做线性回归并与历史日均按50/50平滑；
+  - 输出未来每日预测、窗口累计预测、增长率和预测并发；
+  - 并发风险区分为 `sufficient`、`scale_up_recommended`、`exceeds_configured_advice_limit`；
+  - 返回按池/请求类型的 attempts、成功率、429率、平均延迟和占比。
+- 新增配置 `relay.capacity.forecast-default-horizon-days=7`、`forecast-max-horizon-days=30`、`relay.governance.traffic-breakdown-retention-days=90`；治理扩展到8类数据。
+- 新增 [容量预测与细粒度流量](ops/operations/capacity-forecasting.md) 文档。
+
+### 3.24 治理报表增强
+
+- 新增 `GET /v1/admin/governance/trends?days=14&horizonDays=7`：
+  - `days` 支持 1–90，返回当前周期与上一等长周期的连续自然日数据，缺失日期补 0；
+  - 每日聚合管理审计、切换、流量 attempts/failures/429/tokens、额度请求、运行指标、运维事件与归档会话共 14 项计数指标；
+  - 输出 `audit_rows`、`switch_rows`、`traffic_attempts`、`traffic_tokens`、`operational_requests`、`operational_failures`、`operations_events`、`archived_sessions` 8 项环比，包含 `change_rate` 与 `direction`；
+  - 嵌入 `CapacityForecastResponse`，复用容量预测的窗口校验、未来请求/token趋势和并发风险；
+  - 为治理数据集生成只读保留建议（当前十类）：永久保留或无超期行时保持；总行数 ≥ 1000 且超期占比 ≥ 25% 时建议缩短 25%（最低 30 天）；其余存在超期行时建议执行 `cleanup_now`。
+- 新增 `GET /v1/admin/governance/export`：
+  - 参数 `dataset`（十类白名单）、`from`/`to`（ISO 日期，包含首尾，默认最近 30 天）、`limit`（默认 10000、最大 100000）、`format`（`csv`/`jsonl`，默认 `csv`）；
+  - 按数据集时间列与 `id` 升序流式输出；CSV 使用 UTF-8 BOM、固定表头、字段转义并对 `= + - @` 开头的字段值加 `'` 公式注入防护；JSONL 每行一个 JSON 对象；
+  - 导出列由 `GovernanceDataset.exportColumns()` 固定白名单控制，不接受调用方指定 SQL、列或排序；
+  - 仅管理员可访问，非法日期、范围、格式或超限值返回 400，成功导出后写入 `governance.export` 管理审计（包含数据集、日期、格式、limit 与实际导出行数）。
+- 修正容量预测正整数化：`nonNegativeRound` 对正小数使用 `Math.ceil`，避免小于 0.5 的稀疏趋势预测被四舍五入为 0。
+- 新增 [治理趋势与周期导出](ops/operations/governance-analytics.md) 文档，并更新数据治理、容量预测、运维入口与发布自动化说明。
+
+### 3.25 自动校准实验框架
+
+- 新增 `calibration_experiments` 与 `calibration_experiment_metrics_daily` 两张持久化表；通过唯一 `active_slot` 保证多实例下全局仅有一个 `RUNNING` 实验。
+- 支持两种模式：
+  - `CANARY`：仅支持 `scheduling.<内置规则>.weight`。启动前保存目标规则的完整快照（覆写状态、基础权重、原灰度权重/比例、启停和描述），随后写入基础权重与 1–25% 候选灰度；复用调度规则稳定分桶，分组字段通过 `@JsonIgnore` 内部字段随上下文裁剪/回退复制，不暴露给上游或客户端。
+  - `OBSERVATION`：支持校准报告中的已知参数，不修改任何运行配置；所有自动路由上游尝试记入 `OBSERVATION` 组，用于候选参数上线前的稳定性观察。
+- 新增 `CalibrationExperimentObservationService`：按 `experiment_id + variant + date` 原子累加 attempts/successes/failures/429/总延迟，支持多实例共享数据库；记录失败作为旁路忽略，不影响业务请求。
+- 新增 `CalibrationExperimentAssignmentService`：`CANARY` 直接以调度规则解析出的 `canaryApplied` 判定 `TREATMENT`/`CONTROL`，确保指标分组与实际灰度一致；`OBSERVATION` 覆盖所有自动路由尝试。
+- 新增自动评估：
+  - 默认每 60 秒执行，使用 `calibration-experiment-evaluation` 任务租约保证单实例运行；也可手动 `evaluate`。
+  - 启动和采纳时拒绝激活告警、已有运行实验、停用规则、已有灰度或相同候选权重。
+  - 守卫样本门槛为 `min(minSamples, min-samples-floor)`；激活告警立即终止，失败率/429 率/平均延迟超过相对或绝对阈值时自动 `ROLLED_BACK` 并恢复规则快照。
+  - 到期且样本充足：`CANARY` 回退基线并标记 `candidate_eligible_for_review`，`OBSERVATION` 标记 `observation_completed`；样本不足标记 `inconclusive_insufficient_samples`。
+  - 恢复前校验基础权重、灰度权重/比例、启停与描述；检测到人工改动时标记 `FAILED/rule_drift_detected`，不覆盖外部规则。
+- 新增管理员接口：
+  - `GET /v1/admin/calibration/experiments?limit=50`
+  - `POST /v1/admin/calibration/experiments`
+  - `GET /v1/admin/calibration/experiments/{id}`
+  - `POST /v1/admin/calibration/experiments/{id}/evaluate`
+  - `POST /v1/admin/calibration/experiments/{id}/stop`
+  - `POST /v1/admin/calibration/experiments/{id}/promote`
+- `promote` 仅允许已安全完成、候选可复核且当前无激活告警的 `CANARY` 实验，显式将基础权重改为候选值并清除灰度；框架不会自动采纳候选。
+- 新增 `calibration_experiment.start/stop/evaluate_transition/promote` 与 `auto_complete/auto_rollback/auto_drift_detected` 管理审计，以及 `relay.calibration.experiment.*` 配置。
+- 新增 [自动校准实验框架](ops/operations/calibration-experiments.md) 文档，并更新阈值校准应用流程、运维入口与发布自动化说明。
+
+### 3.26 小时级流量模型
+
+- 新增 `model_traffic_hourly`：按 `hour_start + model + pool + request_type` 唯一，记录 attempts/successes/failures/429/区域限制/超时、累计/最大延迟和更新时间；沿用 JDBC 原子更新与仓库回退路径，兼容多实例并发。
+- `ModelTrafficStatsService.recordAttempt` 在原有日汇总、池/请求类型维度之外同步写入小时维度；保留旧构造函数以兼容现有测试和调用方。
+- 新增 `hourlyTraffic(days)` 聚合查询，将同一小时不同模型/池/请求类型合并为连续小时序列的数据点。
+- 新增 `GET /v1/admin/capacity/hourly?days=7&horizonHours=24`：
+  - `days` 默认 7、范围 1–30；`horizonHours` 默认 24、范围 1–168；
+  - 返回当前小时在内的连续小时序列、observedHours、总量/成功率/失败率/429率/平均延迟；
+  - 返回实际峰值小时与峰值 attempts，以及按已完成小时统计的 24 个时间段画像（样本数、平均 attempts、样本标准差、成功率、429率、平均延迟）；
+  - 未来小时按同一 `hourOfDay` 的历史均值预测，方差下限取历史样本方差与泊松均值中的较大值，使用 `mean ± 1.96 * sqrt(variance * (1 + 1/n))` 生成 95% 近似预测区间；
+  - 点数向上取整、区间下端向下取整，保持非负；逐小时输出 `low/medium/high` 置信度；
+  - 当前未完成小时不进入跨天时间段画像；历史不足 1 天时提示无法构建跨天画像；小时 tokens 暂不预测。
+- 配置新增 `relay.capacity.hourly-history-default-days`、`hourly-history-max-days`、`hourly-forecast-default-horizon-hours`、`hourly-forecast-max-horizon-hours`。
+- 数据治理扩展（当前十类）：`model_traffic_hourly` 默认保留 30 天，支持报表、dry-run、分批清理、趋势保留建议和管理员 CSV/JSONL 导出白名单。
+- 新增 [小时级容量画像](ops/operations/capacity-forecasting.md) 说明（与日级预测合并维护），并更新治理、README、运维入口与发布自动化文档。
+
+### 3.27 治理报表运维化
+
+- 新增 `governance_report_snapshots`：保存快照 ID、生成时间、触发类型、趋势/小时窗口、数据集数量/总行数/超期行数、归档状态/目标/位置/错误、SHA-256、载荷大小与完整 JSON。
+- 新增 `GovernanceSnapshotPayload`：组合 `GovernanceReport`、`GovernanceTrendReport` 和 `CapacityHourlyReport`，一次快照可复盘十类数据、周期趋势、保留建议、日级/小时级容量预测。
+- 新增 `GET/POST /v1/admin/governance/snapshots` 与详情、`diff`、`visualize`、`download`、`archive` 重试：
+  - `POST` 生成 `MANUAL` 快照，返回摘要不携带大载荷；
+  - `diff` 输出十类数据集总行数/超期/保留天数/状态差异，以及 traffic attempts/tokens、小时 attempts 差值；
+  - `visualize` 输出无 JS、无外部资源的 HTML + 内联 SVG 报告，设置 `default-src 'none'` CSP 并转义所有动态文本；
+  - `download` 导出原始 JSON，`archive` 可对失败快照重试归档。
+- 新增 `GovernanceSnapshotScheduler`：默认每日生成 `SCHEDULED` 快照，通过 `governance-report-snapshot` 任务租约保证多实例单执行；成功后写入 `governance.snapshot.auto_create` 审计，归档失败写入 `governance_snapshot_archive_failed` 运维事件。
+- 新增 `GovernanceSnapshotArchiveService`：
+  - `mode=none` 仅落库；
+  - `mode=local` 写入配置目录并校验路径不越界；
+  - `mode=s3` 通过 OkHttp PUT + AWS Signature Version 4 上传 S3 兼容对象，支持路径/虚拟主机风格、region、prefix、超时和可选 session token；
+  - 归档失败不删除数据库快照，状态标记 `FAILED`、错误截断保存、可人工重试，凭据不进入结果/审计/日志。
+- 数据治理扩展为十类：新增 `governance_snapshot` 数据集，默认保留 180 天；快照导出白名单只导出元数据，排除 `payload_json`。
+- 新增 `relay.governance.snapshot-retention-days`、`snapshot.*`、`archive.*` 配置；新增 [治理报表快照、可视化与归档](ops/operations/governance-snapshots.md) 文档并更新治理、趋势、README 与运维入口。
+
 ## 四、验证结果
 
 ### 4.1 单元与集成测试
 
 - 构建命令：`mvnw.cmd clean test`
 - 运行环境：IntelliJ IDEA 2025.3 捆绑 JDK 21
-- 测试结果：**170 项测试，0 失败，0 错误**
-- 部署资产验证：Compose config 通过；PowerShell 备份/恢复脚本通过语法解析；SQLite 备份恢复后哈希一致
-- 部署限制：当前环境 Docker daemon/WSL 未运行，镜像 build 与 PostgreSQL 脚本真实恢复需在目标环境演练
+- 测试结果：**278 项测试，0 失败，0 错误**
+- 部署资产验证：Compose config、全部 Shell/PowerShell 语法、GitHub Actions YAML/内嵌 Bash、systemd 单元结构解析通过；SQLite 备份演练真实通过；PostgreSQL 演练通过桩命令验证，CI 使用真实 PostgreSQL 服务；`-Drevision=2.4.0` JAR 实测 `/actuator/info` 返回 2.4.0
+- 发布限制：当前环境 Docker daemon/WSL 未运行，真实镜像 build/push、GHCR 发布与 SSH 部署需在 GitHub/目标主机环境执行
 - 模型管理/额度调整/当日重置/权限隔离/管理审计与真实 JPA 持久化
 - 切换审计字段落库、原因与原始状态分类、过滤分页、聚合统计、用户范围隔离与真实 SQLite 查询
 - 构建结果：**BUILD SUCCESS**
@@ -320,6 +531,23 @@
 - 管理员策略权限隔离、策略参数映射、管理员引导角色
 - 策略优先级/权重调度、策略日额度与请求窗口、跨模型合计额度
 - 切换记录调用方/错误/退避字段、非流式 429/403 切换、流式 429 退避、旧列表兼容与统计聚合
+- 调度规则默认值/覆写/缓存失效/重置、灰度边界与稳定分桶、禁用零权重和参数校验
+- 规则权重改变模型选择、调度选择与解释结果一致、灰度分桶/贡献值和资格排除原因
+- 管理员调度接口权限、规则参数映射、审计、解释响应映射与真实 SQLite 持久化
+- `/actuator/info` 构建版本暴露、Maven `revision` 版本注入与 `build-info` 生成
+- 发布脚本首次发布/升级/失败自动回退/上一版本回滚/显式回滚/确认保护模拟
+- SQLite 备份恢复演练、PostgreSQL 演练桩验证与 GitHub Actions/Compose YAML 解析
+- 生产巡检/管理员告警失败、自愈阈值/恢复/冷却/上限/禁用、Webhook JSON 与失败退出码透传模拟
+- 流量装饰器成功/失败记录、每日统计聚合与缓存失效、真实流量评分改变模型选择
+- 容量顾问健康扩容/上游压力/样本不足场景、模型 token 画像与管理员权限隔离
+- 治理八表 SQLite 报表聚合、dry-run、按批删除、截断判断、0 保留、任务租约冲突与管理员清理审计
+- 每日运行指标记录/汇总、RelayMetrics 持久化转发、运维事件校验与汇总、事件上报脚本
+- 阈值校准容量/上下文/规则权重/五类告警阈值/最小样本/保留期建议、告警压力下禁止放宽和非法窗口
+- 池/请求类型维度写入与上下文评分、容量趋势回归/平滑/预测并发风险、预测控制器与治理数据集
+- 治理当前/上一周期聚合、8项环比、容量预测嵌入与保留建议规则、CSV/JSONL 导出、日期范围/limit/格式校验、CSV 公式注入防护、导出审计与管理员权限、预测正小数向上取整
+- 自动校准实验稳定分组与原子指标聚合、CANARY 规则快照/守卫回滚/到期恢复/漂移保护/人工停止/显式采纳、OBSERVATION 守卫、定时自动审计、管理员权限、请求链路分组传递与真实 SQLite 生命周期
+- 小时维度原子写入与跨维度聚合、连续小时补零、24 小时画像/峰值、同小时均值与方差区间预测、单日/无数据/参数边界、十类治理清理导出与真实 SQLite/JPA 小时链路
+- 治理快照序列化/哈希/持久化/摘要/差异、本地归档、S3 SigV4 PUT、归档失败重试、内置 SVG HTML 转义、定时任务审计与降级事件、管理员权限与十类治理导出
 
 ### 4.2 真实在线回归
 
@@ -354,6 +582,19 @@
 - 调度策略回归：刷新 12 个免费模型后全部包含成本字段；带 tools 与 max_tokens=64 的自动路由请求选中 `~z-ai/glm-latest:free`，该模型 `tools=true`，上下文 1M，成本 0，响应正常。
 - 管理接口回归：模型禁用后公共列表移除、启用恢复；优先级 0→2→0；冷却设置/清除；额度调整为 12345/7 并重置当日用量；普通用户 403；审计记录 8 条管理操作。
 - 切换审计增强回归：隔离服务通过模拟上游真实 HTTP 触发 429/403/504 三次自动切换，记录分别包含原始上游状态、错误类型、重试/退避与调用方；管理员 4 条、普通用户 3 条，分页/过滤/统计/用户隔离/旧列表兼容及非法时间 400 全部通过。
+- 调度规则运维回归：刷新 12 个免费模型，`model_cost` 更新为基础权重 0、灰度权重 10、灰度比例 100% 后解释桶为 1254 且命中灰度；真实自动路由实际模型与解释一致（`~z-ai/glm-latest:free`、`quota_used=85`）；普通用户 403；重启后配置仍持久化；0% 灰度关闭、删除覆写恢复默认 1.5，管理审计包含 upsert/reset。
+- 发布版本实测：`revision=2.4.0` 生成 `openrouter-relay-2.4.0.jar`，隔离启动后 `/actuator/info` 返回 version=2.4.0、artifact=openrouter-relay，`/actuator/health=UP`，Prometheus 200。
+- 发布/回滚模拟：1.0.0 首次发布、2.0.0 升级、3.0.0 失败自动回退 2.0.0、回退上一版本 1.0.0、显式回滚 2.5.0 均成功；未确认回滚退出码 2。
+- 备份演练：SQLite 真实备份 86016 字节、恢复哈希与模型快照一致；PostgreSQL 演练桩验证 dump→恢复→行数比对→临时库清理。
+- 运维自动化回归：`ops-automation-sim.sh` 全场景通过；真实运行 Jar 执行 `inspect-production.sh`，healthz、actuator health、版本 info、Prometheus、告警指标和管理员告警接口 6 项全部 ok，退出码 0。
+- 真实流量优化回归：刷新 12 个模型（7 条规则）后完成 2 次自动路由聊天，记录 attempts=2、successes=2、tokens=146、quotaRequests=2；观察模型 `~z-ai/glm-latest:free` 流量评分 0.1211；容量报告建议并发 4→5（capacity_headroom）、recentMessages 10→12（increase_context_capacity）；普通用户 403；重启后 attempts=2 保持持久化。
+- 数据治理回归：隔离 Jar 中管理员生成审计后查询七类治理报表；dry-run 与 actual cleanup 各返回 7 个数据集，actual 状态均为 completed；清理操作写入 `governance.cleanup` 管理审计；普通用户 403。
+- 阈值校准回归：真实聊天记录8个入口请求、1次上游尝试、1次聊天；上报巡检 success 与演练 failed 事件；校准报告识别2个事件/1失败、7类治理数据、生成10条建议，入口限流告警阈值建议从0.10收紧到0.05，并发建议4→5；普通用户403。
+- 细粒度预测回归：标准请求成功、工具请求产生 TOOL_CALL 上游尝试；容量预测历史 attempts=2、tokens=65，未来3天预计 attempts=3、tokens=80，增长率2.5，识别 `text/STANDARD` 与 `text/TOOL_CALL` 两个维度，治理数据集8类；普通用户403。
+- 治理报表增强回归：隔离 Jar 刷新 12 个模型并完成一次真实聊天后，`GET /v1/admin/governance/trends?days=7&horizonDays=3` 返回当前/上一周期各 7 天、8 项环比、8 项保留建议与 3 天容量预测；今日 `trafficAttempts=1`，`traffic_attempts` 为 current=1、previous=0、change_rate=1.0；导出 `traffic_breakdown` JSONL 返回 HTTP 200、`application/x-ndjson;charset=UTF-8` 且 1 行；管理审计存在 `governance.export` 记录；普通用户访问趋势接口返回 403。预测正小数向上取整修正已由自动化测试覆盖。
+- 自动校准实验隔离 Jar HTTP 回归（不调用上游）：管理员启动 CANARY 后 `traffic_performance` 实际应用候选灰度 1.25、比例 10%，列表与详情为 `RUNNING`，未到期手评估保持 `RUNNING`；手动停止后为 `CANCELLED/manual_cancelled`，调度规则恢复 `canaryPercent=0` 且无覆写；普通用户启动返回 403；OBSERVATION 可启动并停止；`calibration_experiment.start` 管理审计记录 2 条，临时服务、SQLite 与脚本已清理。
+- 小时级流量模型隔离 Jar HTTP 回归：将上游指向本机不可达端口并执行 2 次显式模型聊天，应用真实记录 2 次失败小时尝试；`GET /v1/admin/capacity/hourly?days=1&horizonHours=3` 返回 1 个小时序列、24 小时画像、3 小时预测且区间顺序合法；治理报表返回十类数据，`traffic_hourly` 导出 HTTP 200/1 行；普通用户访问小时接口返回 403，临时服务和数据已清理。
+- 治理报表运维化隔离 Jar HTTP 回归：配置本地归档和 1 秒初始延迟，定时任务自动生成 `SCHEDULED` 快照并落盘；详情载荷包含十类治理、14 天趋势、24 小时预测，HTML 可视化返回 200 `text/html;charset=UTF-8` 且含 SVG，JSON 下载成功；手动快照与差异接口正常，自动创建审计 1 条，归档目录生成 2 个 JSON 文件，普通用户返回 403。
 
 ## 五、核心架构
 
@@ -388,6 +629,11 @@ ProviderAdapter：OpenRouter 免费模型调用
 - `error`：上游错误分类
 - `model`：模型注册表、模型元数据、能力检测、上下文裁剪
 - `quota`：按 API Key 与模型的额度账本
+- `traffic`：每日与小时级模型/池/请求类型流量统计、缓存和评分画像
+- `capacity`：日级容量建议、小时级时间段画像、峰值与置信区间预测
+- `governance`：长周期数据保留、批量清理、趋势分析、周期导出、定时快照、HTML 可视化与本地/S3 归档
+- `operations`：每日运行指标聚合与运维事件采集
+- `calibration`：生产阈值与容量参数校准、小流量 A/B/观察实验与自动回滚
 - `refresh`：每日快照、健康探测与调度
 - `router`：自动路由策略
 - `scheduler`：调度策略、上游并发闸门与模型切换编排
@@ -448,6 +694,66 @@ relay.auth.admin-username=${RELAY_ADMIN_USERNAME:}
 relay.policy.cache-seconds=15
 relay.policy.default-scheduling-priority=0
 relay.policy.default-scheduling-weight=1.0
+relay.scheduling.rule-cache-seconds=15
+relay.traffic.window-days=7
+relay.traffic.cache-seconds=30
+relay.traffic.min-samples=20
+relay.traffic.latency-target-millis=5000
+relay.capacity.target-tokens-per-request=8000
+relay.capacity.max-recommended-concurrency=8
+relay.capacity.forecast-default-horizon-days=7
+relay.capacity.forecast-max-horizon-days=30
+relay.capacity.hourly-history-default-days=7
+relay.capacity.hourly-history-max-days=30
+relay.capacity.hourly-forecast-default-horizon-hours=24
+relay.capacity.hourly-forecast-max-horizon-hours=168
+relay.governance.enabled=true
+relay.governance.cleanup-interval-millis=86400000
+relay.governance.initial-delay-millis=120000
+relay.governance.audit-retention-days=365
+relay.governance.switch-retention-days=180
+relay.governance.traffic-retention-days=90
+relay.governance.traffic-breakdown-retention-days=90
+relay.governance.traffic-hourly-retention-days=30
+relay.governance.quota-retention-days=180
+relay.governance.operation-event-retention-days=90
+relay.governance.operation-metrics-retention-days=365
+relay.governance.archived-session-retention-days=90
+relay.governance.snapshot-retention-days=180
+relay.governance.batch-size=500
+relay.governance.max-batches=1000
+relay.governance.snapshot.enabled=true
+relay.governance.snapshot.interval-millis=86400000
+relay.governance.snapshot.initial-delay-millis=300000
+relay.governance.snapshot.window-days=14
+relay.governance.snapshot.horizon-days=7
+relay.governance.snapshot.hourly-days=7
+relay.governance.snapshot.hourly-horizon-hours=24
+relay.governance.archive.mode=none
+relay.governance.archive.local-directory=data/governance-snapshots
+relay.governance.archive.s3-endpoint=
+relay.governance.archive.s3-region=us-east-1
+relay.governance.archive.s3-bucket=
+relay.governance.archive.s3-prefix=governance/snapshots
+relay.governance.archive.s3-access-key=${GOVERNANCE_S3_ACCESS_KEY:}
+relay.governance.archive.s3-secret-key=${GOVERNANCE_S3_SECRET_KEY:}
+relay.governance.archive.s3-session-token=${GOVERNANCE_S3_SESSION_TOKEN:}
+relay.governance.archive.s3-path-style=true
+relay.governance.archive.timeout-millis=10000
+relay.calibration.experiment.enabled=true
+relay.calibration.experiment.evaluation-interval-millis=60000
+relay.calibration.experiment.initial-delay-millis=30000
+relay.calibration.experiment.default-duration-minutes=60
+relay.calibration.experiment.max-duration-minutes=1440
+relay.calibration.experiment.default-canary-percent=10
+relay.calibration.experiment.max-canary-percent=25
+relay.calibration.experiment.default-min-samples=100
+relay.calibration.experiment.min-samples-floor=5
+relay.calibration.experiment.max-failure-rate-increase=0.05
+relay.calibration.experiment.max-rate-limit-rate-increase=0.03
+relay.calibration.experiment.max-absolute-failure-rate=0.20
+relay.calibration.experiment.max-absolute-rate-limit-rate=0.10
+relay.calibration.experiment.max-latency-increase-ratio=1.50
 relay.alert.enabled=true
 relay.alert.evaluation-interval-millis=60000
 relay.alert.window-millis=300000
@@ -475,6 +781,7 @@ spring.lifecycle.timeout-per-shutdown-phase=30s
 
 3. **策略传播与额度并发边界**
    - 策略使用每个实例 15 秒本地缓存；其他实例的策略变更最多延迟 15 秒生效。
+   - 调度规则覆写每实例缓存 15 秒，由 `relay.scheduling.rule-cache-seconds` 调整；其他实例变更最多延迟一个缓存周期。
    - 自动路由优先级上限不阻止显式指定模型；请求 `priority` 只能进一步收窄策略上限。
    - 日额度与请求窗口在请求进入时按 API Key 合计检查，已并发进入的在途请求可能产生有限超额；单模型账本记录仍为原子写入。
 
@@ -497,7 +804,9 @@ spring.lifecycle.timeout-per-shutdown-phase=30s
    - API Key 过期在认证阶段实时校验，不依赖后台清理任务；过期/吊销记录保留供审计与列表查询。
 
 9. **调度评分边界**
-   - 默认规则以代码/Bean 组合配置，不支持运行时热更新。
+   - 评分规则实现仍由代码/Bean 组合，运维接口可运行时配置内置规则的启停、基础权重、灰度权重和灰度比例，但不支持在线替换或新增规则实现。
+   - 灰度键为 API Key、模型池和请求类型，比例表示稳定分组的覆盖范围，不是逐请求独立随机抽样。
+   - 解释接口按传入参数复算一次调度；未传 `apiKeyId` 时使用 `preview` 身份，不读取真实策略或用量。
    - 免费模型成本通常为 0，成本规则对免费池影响有限；当前主要区分工具请求并综合上下文、健康、优先级与额度。
    - 请求类型目前区分工具、流式与普通请求；流式/普通请求共用上下文与成本规则。
 
@@ -513,32 +822,88 @@ spring.lifecycle.timeout-per-shutdown-phase=30s
    - 切换审计记录成功切换请求的最终前后模型与失败上下文，不记录未发生切换的单模型成功请求。
    - 普通用户查询强制按本人 `userId` 过滤；升级前缺少调用方字段的旧记录仅管理员可见。
    - 旧 `/v1/switches` 列表最多返回 1000 条，分页接口 `size` 上限 100；当前未自动清理历史切换审计，长期保留策略由后续数据治理能力提供。
+13. **发布自动化边界**
+   - 部署/回滚脚本管理单主机 Docker Compose 服务，自动回退仅切换应用镜像；多实例集群需由外部编排器逐节点滚动。
+   - 数据库不兼容升级必须先执行备份并按恢复流程处理，不能仅依赖应用镜像回滚。
+   - GitHub Actions 实际发布依赖 GHCR 权限、`release`/`production` Environment 审批、部署 SSH Secrets、目标主机 Docker 权限及仓库克隆；无 Docker daemon/远端主机时仅验证 Compose、脚本模拟与版本化 JAR。
+   - PostgreSQL 备份演练需要 `createdb`/`dropdb` 权限；业务写入期间逐表行数可能变化，应在低峰/写暂停窗口执行，或设置 `DRILL_CHECK_ROW_COUNTS=0`。
+14. **运维自动化边界**
+   - 自愈仅执行运维配置的实例重启命令，不自动修改上游并发、限流、模型权重或冷却参数；默认 `HEAL_ENABLE=no`，达到时间窗重启上限后升级告警。
+   - 自愈状态与锁保存在 `HEAL_STATE_DIR`；异常强制终止后需确认无残留进程再人工清理锁目录。
+   - systemd 模板需在目标 Linux 主机按实际安装目录、用户和 Docker 路径调整并手工验证；Windows 开发环境不能验证真实 timer 调度。
+   - Webhook 未配置时通知安全跳过；公网接收端可用性由生产监控体系负责，通知失败不会掩盖原任务退出码。
+   - 生产巡检默认只访问本机 HTTP 端点；Compose、磁盘和少量依赖检查为可选，数据库深度一致性仍以备份演练和监控系统为准。
+15. **真实流量与容量优化边界**
+   - 流量按自然日+模型聚合，跨多实例写入原子但画像缓存最多延迟 `relay.traffic.cache-seconds`；历史明细不保留单次请求原始记录。
+   - 流式尝试延迟为上游首字节时间（TTFB），不表示完整流式响应耗时；流开始后的断流不计入该次尝试失败统计。
+   - `traffic_performance` 在无样本时为中性 0.5，样本低于 `min-samples` 时向中性平滑，避免少量异常样本过度影响调度。
+   - 容量报告的理论 RPM 基于并发/平均延迟估算，不替代上游 RPM、入口限流、数据库连接和宿主机资源约束；建议不会自动应用。
+   - 上下文建议使用 `api_key_quotas` 的 token/请求聚合，重置当日用量或策略继承变化会影响窗口内平均值。
+16. **长周期数据治理边界**
+   - 治理清理只删除超过保留期且早于截断时间的数据；`retention-days=0` 表示永久保留，不做清理。
+   - 活跃会话由 `SessionRetentionScheduler` 管理，治理服务只清理 `archived_sessions`；归档会话也可能先因会话过期被删除。
+   - 实际清理不可恢复，启用前应先备份并使用 dry-run 核对；手动清理成功记录 `governance.cleanup` 管理审计。
+   - 单次清理受 `max-batches` 限制，截断状态需等待后续周期或再次手动执行；大库清理建议低峰执行并观察锁和磁盘。
+   - `management_audit`、`model_switches`、`model_traffic_daily`、`api_key_quotas` 的历史删除会缩短对应报表/容量分析可查询窗口。
+17. **生产阈值校准边界**
+   - 每日运行指标只保存聚合计数，不保存单请求原始序列，不能生成 p95/分位阈值。
+   - `AlertEvaluator` 激活状态仅代表当前实例；多实例全局阈值仍以 Prometheus/Alertmanager 聚合指标为准。
+   - 校准算法保守单步调整；观测压力高于阈值时禁止放宽，低比率时最多收紧50%，所有配置建议均需人工应用并观察误报。
+   - 运维事件属于外部自报数据，需限制管理员 Key 和管理接口暴露范围；事件详情最大16KB。
+   - `operational_metrics_daily` 与 `operational_events` 受数据治理保留策略约束；清理历史会缩短校准窗口。
+18. **细粒度流量与容量预测边界**
+   - 流量维度只区分模型池与 `TOOL_CALL/STREAMING/STANDARD`，不保存单请求或小时级峰值。
+   - 流式维度延迟仍为 TTFB，不等同于完整流式响应耗时。
+   - 容量预测基于每日 attempts/tokens 的线性回归与日均平滑；稀疏日期按0处理，不能替代压测、小时级监控或上游 RPM 限制。
+   - `projectedConcurrency` 只按预测流量增速在当前建议并发上缩放，比例限制0.5–2.0，不自动修改配置。
+   - 维度表写入与全局表分别原子更新，极端数据库故障下可能只成功一侧；旁路失败不会阻断业务请求。
+19. **治理报表增强边界**
+   - 趋势按实例本地自然日聚合，周期为最近 `days` 天与紧邻的上一等长周期；缺失日期补 0，上一周期为 0 时当前为 0 记 0、否则记 1。
+   - 趋势只展示按日聚合计数，不包含单请求明细、请求耗时分位数或跨实例告警全局状态；事件失败按 `status=failed`（忽略大小写）统计。
+   - 保留建议是只读建议，不会自动修改 `relay.governance.*`；超期占比达到阈值时仍需先备份、核对审计/校准窗口并执行 `cleanup?dryRun=true` 后再实际清理。
+   - 导出只允许十类固定数据集与白名单列，不接受任意 SQL；`archived_sessions.messages_json` 及审计/事件 `details_json` 可能包含敏感业务信息，导出文件需按内部数据管理要求保护。
+   - CSV 公式注入防护针对 `= + - @` 开头的字段值；JSONL 保持原始字段值，消费端仍应按不可信内容处理。单次导出上限 100000 行，更大范围需按日期分段导出。
+   - 趋势与导出接口只读取业务数据；导出成功后才写入 `governance.export` 管理审计，导出文件内容本身不落服务端。
+   - 容量预测 `nonNegativeRound` 对正小数向上取整用于避免稀疏流量预测归零，结果仍是趋势估计而非容量保证。
+20. **自动校准实验边界**
+   - 仅调度规则权重支持 `CANARY` 自动在线应用；其他校准参数仅支持 `OBSERVATION` 或人工重启应用，观察模式不隔离候选值。
+   - 稳定分桶以 API Key、模型池和请求类型为键而非逐请求随机抽样，少数调用方或单一请求类型可能造成组间样本不均衡；全局同时仅允许一个运行中实验。
+   - 守卫在每次自动评估时生效（默认间隔 60 秒），不是毫秒级熔断；激活告警使用当前评估实例的 `AlertEvaluator`，失败率/429/延迟守卫使用共享数据库分组指标。
+   - 实验指标按上游尝试统计，回退链每次尝试都会计入，流式延迟为 TTFB，不等同于最终请求质量或完整流式耗时。
+   - 实验到期或回滚后恢复实验前规则快照；其他实例受调度规则 15 秒本地缓存影响，恢复传播最多延迟一个缓存周期。
+   - 框架不会自动推广候选值；`PROMOTED` 必须由管理员显式调用。实验及指标表当前未纳入十类数据治理自动清理策略。
+21. **小时级流量模型边界**
+   - 小时统计按实例本地自然日/小时分桶，不跨时区转换；日汇总、维度日汇总和小时汇总分别独立写入，极端故障下可能只成功部分表。
+   - 当前未完成小时计入小时序列、总量和实际峰值，但不进入跨天时间段画像；历史窗口仅 1 天时无法构建跨天同小时画像。
+   - 预测基于同小时历史均值与方差，方差下限为泊松均值，95% 区间为近似正态预测而非严格保证；稀疏样本或短历史会降低置信度。
+   - 小时模型只预测 attempts，不预测 token/成本；延迟仍为上游尝试延迟，流式为 TTFB。
+   - `model_traffic_hourly` 默认保留 30 天，缩短窗口会影响小时画像与预测历史；查询过大的 `days`/`horizonHours` 会返回 400。
+22. **治理报表运维化边界**
+   - 快照载荷为聚合结果，不包含原始请求明细、API Key 或 Secret，但仍包含模型 ID、流量结构和运维统计，数据库与归档文件需按内部数据保护。
+   - `governance_snapshot` 数据清理只删除数据库记录与载荷，不删除本地目录或 S3 已归档对象；外部对象生命周期必须单独管理。
+   - 归档默认 `mode=none`；S3 使用单次 SigV4 PUT，不支持分片，超时或非 2xx 会标记 `FAILED` 并可由 `archive` 接口重试，凭据不进入审计/日志。
+   - HTML 可视化只读取快照并使用内联 CSS/SVG、无 JavaScript/外部资源，动态内容均做 HTML 转义；通过管理员权限与 CSP 限制访问。
+   - 手动快照与定时任务不共享租约，仅定时任务在多实例间互斥；差异比较使用快照内窗口配置，不应当视为严格时间序列回归或审计凭证。
 
 ## 九、后续开发方向
 
 ### 9.1 下一步优先
 
-1. **调度规则运维化**
-   - 支持规则权重配置、灰度与运行时查看调度解释。
+1. **校准实验计划与复盘**
+   - 增加定时计划实验、Prometheus 指标、历史实验对比与可视化复盘，保持人工采纳边界。
 
 ### 9.2 中优先级
 
-2. **发布自动化**
-   - 增加镜像版本标签、变更审批和发布回滚流水线。
-
-3. **运维自动化**
-   - 补充自动备份、恢复演练、告警自愈和巡检脚本。
+2. **小时级 Token 与成本模型**
+   - 在小时流量基础上增加小时级 token/成本归集、延迟分位画像与预测区间校准。
 
 ### 9.3 持续优化
 
-4. **调度与容量优化**
-   - 结合真实流量数据优化模型权重、并发与上下文成本。
-
-5. **长周期数据治理**
-   - 为管理审计、切换审计和归档数据提供长期保留策略与统计报表。
+3. **归档对象生命周期治理**
+   - 增加本地/S3 归档索引、校验和定期恢复验证，以及对象存储生命周期策略联动。
 
 ## 十、当前结论
 
-项目核心链路、可插拔调度、限流、持久化、会话归档与运维、跨模型会话续接、流式输出、多实例共享协调、差异化配额、监控告警、消息级模型溯源、API Key 运维、管理审计、模型与额度管理接口、切换审计增强均已具备并通过 170 项自动化测试；同时提供 Docker/Compose、优雅停机、备份恢复脚本、容量规划和告警 Runbook，可作为单实例或共享 PostgreSQL 多实例版本交付。
+项目核心链路、细粒度日级与小时级流量画像、时间段峰值与置信区间预测、可灰度调度、容量预测、生产阈值校准、十类长周期数据治理、治理趋势/快照/可视化/本地与 S3 归档、自动校准实验与自动回滚、运行时调度解释、限流、持久化、会话归档与运维、跨模型会话续接、流式输出、多实例共享协调、差异化配额、监控告警、消息级模型溯源、API Key 运维、管理审计、模型与额度管理接口、切换审计增强、发布自动化、生产巡检、安全自愈、失败通知和备份演练均已具备并通过 278 项自动化测试；同时提供 Docker/Compose、CI/标签发布、审批部署与回滚、systemd 定时模板、优雅停机、备份恢复、容量规划和告警 Runbook，可作为单实例或共享 PostgreSQL 多实例版本交付。
 
-后续开发方向集中在调度规则运维化、发布自动化、运维自动化和长周期数据治理。
+后续开发方向集中在校准实验复盘增强、小时级 Token/成本模型和归档对象生命周期治理。

@@ -2,6 +2,7 @@ package com.openrouter.relay.api.controller;
 
 import com.openrouter.relay.adapter.ProviderAdapter;
 import com.openrouter.relay.adapter.stream.StreamChunk;
+import com.openrouter.relay.calibration.CalibrationExperimentAssigner;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ApiKeyEntity;
@@ -21,6 +22,7 @@ import com.openrouter.relay.scheduler.ModelScheduler;
 import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
+import com.openrouter.relay.scheduler.strategy.RequestType;
 import com.openrouter.relay.scheduler.strategy.SchedulingHints;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator.UpstreamEventListener;
 import com.openrouter.relay.session.SessionConversationManager;
@@ -58,6 +60,7 @@ public class ChatController {
     private final ModelSwitchOrchestrator switchOrchestrator;
     private final StreamModelSwitchOrchestrator streamSwitchOrchestrator;
     private final UpstreamRequestGate upstreamRequestGate;
+    private final CalibrationExperimentAssigner experimentAssigner;
     private final ModalityDetector modalityDetector = new ModalityDetector();
     private final ContextTrimmer contextTrimmer = new ContextTrimmer();
 
@@ -82,7 +85,22 @@ public class ChatController {
                           UpstreamRequestGate upstreamRequestGate) {
         this(modelRouter, modelScheduler, modelRegistry, providerAdapter, quotaLedger, metrics,
                 switchOrchestrator, streamSwitchOrchestrator, upstreamRequestGate,
-                new SessionConversationManager(sessionStore));
+                new SessionConversationManager(sessionStore), CalibrationExperimentAssigner.NOOP);
+    }
+
+    public ChatController(ModelRouter modelRouter,
+                          ModelScheduler modelScheduler,
+                          ModelRegistry modelRegistry,
+                          ProviderAdapter providerAdapter,
+                          QuotaLedger quotaLedger,
+                          RelayMetrics metrics,
+                          ModelSwitchOrchestrator switchOrchestrator,
+                          StreamModelSwitchOrchestrator streamSwitchOrchestrator,
+                          UpstreamRequestGate upstreamRequestGate,
+                          SessionConversationManager sessionConversationManager) {
+        this(modelRouter, modelScheduler, modelRegistry, providerAdapter, quotaLedger, metrics,
+                switchOrchestrator, streamSwitchOrchestrator, upstreamRequestGate,
+                sessionConversationManager, CalibrationExperimentAssigner.NOOP);
     }
 
     @Autowired
@@ -95,7 +113,8 @@ public class ChatController {
                           ModelSwitchOrchestrator switchOrchestrator,
                           StreamModelSwitchOrchestrator streamSwitchOrchestrator,
                           UpstreamRequestGate upstreamRequestGate,
-                          SessionConversationManager sessionConversationManager) {
+                          SessionConversationManager sessionConversationManager,
+                          CalibrationExperimentAssigner experimentAssigner) {
         this.modelRouter = modelRouter;
         this.modelScheduler = modelScheduler;
         this.modelRegistry = modelRegistry;
@@ -106,6 +125,8 @@ public class ChatController {
         this.switchOrchestrator = switchOrchestrator;
         this.streamSwitchOrchestrator = streamSwitchOrchestrator;
         this.upstreamRequestGate = upstreamRequestGate;
+        this.experimentAssigner = experimentAssigner == null
+                ? CalibrationExperimentAssigner.NOOP : experimentAssigner;
     }
 
     private UpstreamEventListener upstreamEventListener(SseEmitter emitter,
@@ -190,6 +211,7 @@ public class ChatController {
                 request.getTools() != null && !request.getTools().isEmpty(),
                 Boolean.TRUE.equals(request.getStream()),
                 request.getMaxTokens());
+        assignExperiment(request, apiKey.getId(), modality, hints.requestType());
         ModelInfo model = modelScheduler.chooseForRequest(modality, apiKey.getId(), tokenEstimate,
                 request.getPriority(), request.getWeight(), hints);
         List<ModelInfo> candidates = orderedCandidates(modality, model, priorityLimit);
@@ -230,6 +252,7 @@ public class ChatController {
                 request.getTools() != null && !request.getTools().isEmpty(),
                 Boolean.TRUE.equals(request.getStream()),
                 request.getMaxTokens());
+        assignExperiment(request, apiKey.getId(), modality, hints.requestType());
         ModelInfo scheduled = modelScheduler.chooseForRequest(modality, apiKey.getId(), tokenEstimate,
                 request.getPriority(), request.getWeight(), hints);
         List<ModelInfo> candidates = orderedCandidates(modality, scheduled, priorityLimit);
@@ -417,6 +440,21 @@ public class ChatController {
             responseMessage.setUpstreamModel(upstreamModel);
         }
         turn.complete(modelId, assistantMessage(response, modelId, upstreamModel));
+    }
+
+    private void assignExperiment(ChatRequest request, String apiKeyId, String pool, RequestType requestType) {
+        try {
+            experimentAssigner.assign(apiKeyId, pool, requestType).ifPresentOrElse(assignment -> {
+                request.setCalibrationExperimentId(assignment.experimentId());
+                request.setCalibrationExperimentVariant(assignment.variant());
+            }, () -> {
+                request.setCalibrationExperimentId(null);
+                request.setCalibrationExperimentVariant(null);
+            });
+        } catch (RuntimeException ignored) {
+            request.setCalibrationExperimentId(null);
+            request.setCalibrationExperimentVariant(null);
+        }
     }
 
     private String requestLabel(ChatRequest request) {

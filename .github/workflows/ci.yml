@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Maven tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run tests
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp clean test
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
+          if-no-files-found: ignore
+
+  release-script-simulation:
+    name: Release and rollback simulation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run release script simulation
+        run: bash ops/tests/release-scripts-sim.sh
+      - name: Run operations automation simulation
+        run: bash ops/tests/ops-automation-sim.sh
+
+  container-build:
+    name: Container build
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image without pushing
+        run: |
+          docker build \
+            --build-arg "VERSION=ci-${GITHUB_SHA::12}" \
+            --build-arg "VCS_REF=${GITHUB_SHA}" \
+            --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --tag openrouter-relay:ci \
+            .
+          version="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version"}}' openrouter-relay:ci)"
+          test "$version" = "ci-${GITHUB_SHA::12}"
+
+  backup-drills:
+    name: Backup restore drills
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: relay_ci
+          POSTGRES_USER: relay
+          POSTGRES_PASSWORD: relay_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U relay -d relay_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGDATABASE: relay_ci
+      PGUSER: relay
+      PGPASSWORD: relay_ci_password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install database clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client sqlite3
+      - name: Seed PostgreSQL drill data
+        run: |
+          psql --no-psqlrc -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE relay_ci_probe (id BIGINT PRIMARY KEY, payload TEXT NOT NULL);
+          INSERT INTO relay_ci_probe VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma');
+          SQL
+      - name: Run PostgreSQL backup drill
+        run: bash ops/scripts/drill-backup-postgres.sh
+      - name: Seed SQLite drill data
+        run: |
+          sqlite3 /tmp/relay-ci.db "CREATE TABLE relay_ci_probe(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); INSERT INTO relay_ci_probe VALUES (1,'alpha'),(2,'beta'),(3,'gamma'); PRAGMA wal_checkpoint(TRUNCATE);"
+          printf '{"fetchedDate":"2026-12-20","models":[]}' > /tmp/relay-ci-snapshot.json
+      - name: Run SQLite backup drill
+        shell: pwsh
+        run: |
+          ./ops/scripts/drill-backup-sqlite.ps1 -Database /tmp/relay-ci.db -Snapshot /tmp/relay-ci-snapshot.json

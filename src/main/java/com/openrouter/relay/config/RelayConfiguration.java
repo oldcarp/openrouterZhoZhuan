@@ -2,6 +2,7 @@ package com.openrouter.relay.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
+import com.openrouter.relay.adapter.TrafficRecordingProviderAdapter;
 import com.openrouter.relay.adapter.impl.OpenRouterAdapter;
 import com.openrouter.relay.api.interceptor.JdbcSlidingWindowRateLimitStrategy;
 import com.openrouter.relay.api.interceptor.RateLimitInterceptor;
@@ -9,6 +10,7 @@ import com.openrouter.relay.auth.ApiKeyRepository;
 import com.openrouter.relay.auth.AuthService;
 import com.openrouter.relay.auth.UserRepository;
 import com.openrouter.relay.auth.filter.ApiKeyInterceptor;
+import com.openrouter.relay.calibration.CalibrationExperimentObservationService;
 import com.openrouter.relay.coordination.DistributedJobGuard;
 import com.openrouter.relay.coordination.JdbcLeaseLockManager;
 import com.openrouter.relay.coordination.LeaseLockManager;
@@ -31,9 +33,11 @@ import com.openrouter.relay.scheduler.UpstreamRequestGate;
 import com.openrouter.relay.scheduler.fallback.ModelSwitchOrchestrator;
 import com.openrouter.relay.scheduler.fallback.SwitchRecordRepository;
 import com.openrouter.relay.scheduler.fallback.SwitchRecorder;
+import com.openrouter.relay.scheduler.rule.SchedulingRuleService;
 import com.openrouter.relay.scheduler.strategy.QuotaHealthSchedulerStrategy;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.session.SessionConversationManager;
+import com.openrouter.relay.traffic.ModelTrafficStatsService;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.SqliteSessionStore;
 import okhttp3.OkHttpClient;
@@ -89,8 +93,12 @@ public class RelayConfiguration implements WebMvcConfigurer {
     }
 
     @Bean
-    public ProviderAdapter providerAdapter(OkHttpClient httpClient, ObjectMapper objectMapper) {
-        return new OpenRouterAdapter(httpClient, objectMapper, properties.getUpstream());
+    public ProviderAdapter providerAdapter(OkHttpClient httpClient,
+                                           ObjectMapper objectMapper,
+                                           ModelTrafficStatsService trafficStatsService,
+                                           CalibrationExperimentObservationService experimentObservationService) {
+        OpenRouterAdapter adapter = new OpenRouterAdapter(httpClient, objectMapper, properties.getUpstream());
+        return new TrafficRecordingProviderAdapter(adapter, trafficStatsService, experimentObservationService);
     }
 
     @Bean
@@ -166,15 +174,21 @@ public class RelayConfiguration implements WebMvcConfigurer {
     @Bean
     public UpstreamRequestGate upstreamRequestGate(RelayMetrics metrics, LeaseLockManager leaseLockManager) {
         return new UpstreamRequestGate(properties.getUpstreamConcurrency().getMaxRequests(),
-                metrics.registry(), leaseLockManager, leaseDuration(),
+                metrics, leaseLockManager, leaseDuration(),
                 Duration.ofMillis(properties.getCoordination().getUpstreamWaitMillis()));
+    }
+
+    @Bean
+    public QuotaHealthSchedulerStrategy schedulerStrategy(SchedulingRuleService schedulingRuleService) {
+        return new QuotaHealthSchedulerStrategy(schedulingRuleService.scoringRules(), schedulingRuleService);
     }
 
     @Bean
     public ModelScheduler modelScheduler(ModelRegistry registry,
                                          QuotaLedger quotaLedger,
-                                         PolicyService policyService) {
-        return new ModelScheduler(new QuotaHealthSchedulerStrategy(), registry, quotaLedger, policyService);
+                                         PolicyService policyService,
+                                         QuotaHealthSchedulerStrategy schedulerStrategy) {
+        return new ModelScheduler(schedulerStrategy, registry, quotaLedger, policyService);
     }
 
     @Bean

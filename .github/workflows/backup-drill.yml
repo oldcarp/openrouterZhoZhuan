@@ -1,0 +1,95 @@
+name: Backup Drill
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-restore-drill:
+    name: PostgreSQL backup restore drill
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: relay_drill
+          POSTGRES_USER: relay
+          POSTGRES_PASSWORD: relay_drill_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U relay -d relay_drill"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGDATABASE: relay_drill
+      PGUSER: relay
+      PGPASSWORD: relay_drill_password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Seed and run drill
+        run: |
+          psql --no-psqlrc -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE relay_drill_probe (id BIGINT PRIMARY KEY, payload TEXT NOT NULL);
+          INSERT INTO relay_drill_probe VALUES (1, 'one'), (2, 'two'), (3, 'three');
+          SQL
+          bash ops/scripts/drill-backup-postgres.sh
+      - name: Report PostgreSQL drill success
+        if: success()
+        env:
+          OPS_EVENT_URL: ${{ secrets.OPS_EVENT_URL }}
+          RELAY_ADMIN_API_KEY: ${{ secrets.OPS_ADMIN_API_KEY }}
+        run: bash ops/scripts/report-event.sh postgres-backup-drill success "GitHub Actions PostgreSQL backup drill succeeded commit=${GITHUB_SHA}"
+      - name: Notify and report PostgreSQL drill failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_TOKEN: ${{ secrets.OPS_ALERT_WEBHOOK_TOKEN }}
+          OPS_EVENT_URL: ${{ secrets.OPS_EVENT_URL }}
+          RELAY_ADMIN_API_KEY: ${{ secrets.OPS_ADMIN_API_KEY }}
+        run: |
+          bash ops/scripts/notify.sh postgres-backup-drill failed "GitHub Actions PostgreSQL backup drill failed commit=${GITHUB_SHA}"
+          bash ops/scripts/report-event.sh postgres-backup-drill failed "GitHub Actions PostgreSQL backup drill failed commit=${GITHUB_SHA}"
+
+  sqlite-restore-drill:
+    name: SQLite backup restore drill
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SQLite CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sqlite3
+      - name: Seed and run drill
+        shell: pwsh
+        run: |
+          sqlite3 /tmp/relay-drill.db "CREATE TABLE probe(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); INSERT INTO probe VALUES (1,'one'),(2,'two'),(3,'three'); PRAGMA wal_checkpoint(TRUNCATE);"
+          '{"fetchedDate":"2026-12-20","models":[]}' | Set-Content -LiteralPath /tmp/relay-drill-snapshot.json -Encoding UTF8
+          ./ops/scripts/drill-backup-sqlite.ps1 -Database /tmp/relay-drill.db -Snapshot /tmp/relay-drill-snapshot.json
+      - name: Report SQLite drill success
+        if: success()
+        env:
+          OPS_EVENT_URL: ${{ secrets.OPS_EVENT_URL }}
+          RELAY_ADMIN_API_KEY: ${{ secrets.OPS_ADMIN_API_KEY }}
+        run: bash ops/scripts/report-event.sh sqlite-backup-drill success "GitHub Actions SQLite backup drill succeeded commit=${GITHUB_SHA}"
+      - name: Notify and report SQLite drill failure
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_TOKEN: ${{ secrets.OPS_ALERT_WEBHOOK_TOKEN }}
+          OPS_EVENT_URL: ${{ secrets.OPS_EVENT_URL }}
+          RELAY_ADMIN_API_KEY: ${{ secrets.OPS_ADMIN_API_KEY }}
+        run: |
+          bash ops/scripts/notify.sh sqlite-backup-drill failed "GitHub Actions SQLite backup drill failed commit=${GITHUB_SHA}"
+          bash ops/scripts/report-event.sh sqlite-backup-drill failed "GitHub Actions SQLite backup drill failed commit=${GITHUB_SHA}"

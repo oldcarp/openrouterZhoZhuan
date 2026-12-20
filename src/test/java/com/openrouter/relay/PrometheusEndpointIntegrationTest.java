@@ -45,4 +45,16 @@ class PrometheusEndpointIntegrationTest {
                 .contains("relay_upstream_attempts_total")
                 .contains("relay_alert_active");
     }
+
+    @Test
+    void exposesBuildInfoForReleaseVerification() {
+        ResponseEntity<String> response = restTemplate.getForEntity(
+                "http://127.0.0.1:" + port + "/actuator/info", String.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody())
+                .contains("\"build\"")
+                .contains("\"artifact\":\"openrouter-relay\"")
+                .contains("\"version\"");
+    }
 }
