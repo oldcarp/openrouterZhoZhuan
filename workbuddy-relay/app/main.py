@@ -24,6 +24,7 @@ from .api import (
     auth,
     chat,
     health,
+    home,
     models,
     sessions,
     switches,
@@ -224,6 +225,7 @@ def create_app(
     app.state.services = services
     install_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(home.router)
     app.include_router(auth.router)
     app.include_router(models.router)
     app.include_router(chat.router)
