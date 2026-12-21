@@ -119,7 +119,21 @@ python scripts/cutover_drill.py --output <演练目录> --requests 12 --interval
 
 局限：本机无 JDK，脚本不能真正启动旧 Java 进程；真实生产切换前需在具备旧服务运行环境的目标机器上按第 5 节做一次实际回切演练。
 
+### 6.1 真实旧 Java 服务演练模式
+
+在具备 JDK 17 与旧服务构建产物后，可直接用同一脚本驱动真实旧 Java 进程完成切换与回滚（不需要旧服务提前在线）：
+
+```bash
+python scripts/cutover_drill.py --output <演练目录> --requests 8 --interval-ms 20 \
+  --java-jar <openrouter-relay-1.0.0.jar> --java-bin <java.exe>
+```
+
+流程：启动旧 Java 服务（独立端口 + 本地模拟上游）→ 注册管理员/刷新模型/创建 Key/非流式/流式产生真实旧库数据 → 停旧服务并一致性备份 → 注入同结构旧归档会话 → WP-6 真实旧库导出与 ETL 导入新区 → production 模式启动新 Python 服务（旧口令登录、旧 Key 鉴权、403+429 切换到备用模型、非流式/SSE/续接/归档恢复/备份/快照、观察窗口）→ 停新服务保存增量备份 → 校验旧库未变 → 用旧库备份副本重新启动旧 Java 服务并验证登录/Key/非流式/流式。报告 `report.json` 的 `mode=legacy-java`，`rollback.oldDatabase.restartChecks` 记录回切旧服务结果。
+
+本机工具位置（仓库外）：JDK 17.0.2 与 Maven 3.9.11 在 `D:/WeiXiaoChengXv/relay-infra/tools/`，旧 Java jar 由 `mvn -DskipTests package` 生成在仓库 `target/openrouter-relay-1.0.0.jar`。
+
 ## 7. 本次（2026-12-21）演练与冒烟记录
 
 - 本地切换/回滚演练：`relay-infra/cutover-drill/report.json`，`passed=true`（16 项检查全通过；12 次观察请求 0 失败，P95 ≈ 38.8 ms，RSS 86.14→86.32 MB，单 PID，`relay_locks` 残留 0；旧库哈希/行数未变且副本恢复一致；新版增量备份 `integrity=ok`）。
 - 线上真实上游冒烟：`relay-infra/monitor/results/wp7_real_smoke.json`，`passed=true`（线上 PID 3272：health UP、版本 0.1.0、未认证 401、模型列表 6 个、刷新 1.79s、非流式返回 `pong`+`x_relay`、流式 26 增量 + `[DONE]`、会话续接消息数 4、在线备份 712,704 字节/`integrity=ok`/迁移 0001→0007、Prometheus 指标齐全）；备份已保存到 `relay-infra/backups/wp7-pre-rollback.db`。
+- 真实旧 Java 服务切换/回滚演练：`relay-infra/java-cutover-drill/report.json`，`passed=true`（`mode=legacy-java`，总耗时 29.18s）：旧 Java 服务真实启动并注册/刷新/建 Key/非流式/流式，旧库 20 表 17 行经 ETL 全量导入并校验通过；新服务旧口令登录/旧 Key 鉴权/403+429 切换/流式/续接/归档恢复/备份/快照/观察窗全通过；停新服务 0.0s，旧库哈希与行数未变，从备份副本重新启动旧 Java 服务并验证登录/Key/非流式/流式成功，回滚总耗时 12.97s。

@@ -520,3 +520,27 @@
 
 - 拿到旧 Java 生产库与旧服务运行环境后，按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 做一次真实切流与真实回切（本机无 JDK）。
 - 可选收尾：WP-3 `keys/quotas/tenant` 路由尾巴、WP-4 治理清理/快照定时调度循环、真实 S3 verify。
+
+## 21. 补录：真实旧 Java 服务切换/回滚演练（2026-12-21 20:35–20:45）
+
+### 21.1 环境补齐
+
+- 用户授权下载 JDK；Adoptium API 直连不可达（TLS 超时），改用国内可达镜像：
+  - OpenJDK 17.0.2（Huawei mirror，178MB）→ `D:/WeiXiaoChengXv/relay-infra/tools/jdk-17.0.2`；
+  - Apache Maven 3.9.11（Maven Central，8.9MB）→ `relay-infra/tools/apache-maven-3.9.11`；配置 Aliyun 镜像 `tools/maven-settings.xml` + 独立仓库 `tools/m2`；
+  - `mvn -DskipTests package` 成功构建旧 Java 服务 `target/openrouter-relay-1.0.0.jar`（67MB）。
+- 旧 Java 服务可正常以 `java -jar ... --no-setup --spring.datasource.url=jdbc:sqlite:<db>` 启动；SQLite 中 `timestamp` 列由 Hibernate 实际存为 epoch ms 整数（WP-6 ETL 已兼容），schema 含 20 张业务表 + `relay_locks`/`relay_rate_limit_events`。
+
+### 21.2 真实 Java 切换/回滚演练（`relay-infra/java-cutover-drill/report.json`）
+
+- `scripts/cutover_drill.py --java-jar target/openrouter-relay-1.0.0.jar --java-bin .../java.exe`：`mode=legacy-java`，`passed=true`，`failedChecks=[]`，总耗时 29.18s。
+- 旧 Java 阶段（真实进程）：启动健康；注册管理员（admin/随机口令）200；模型刷新 200；创建第二 Key 200（写审计）；显式模型非流式 200；流式 200 且含 `[DONE]`。停服 0.0s，checkpoint 后注入同结构归档会话 `s-java-archived-1`，生成旧库基线（SHA-256 `b08cb108…`）与切换前备份 `backups/old-pre-cutover.db`；旧库统计 users=1、api_keys=2、sessions=2、archived_sessions=1、api_key_quotas=1、management_audit=2、model_switches=0。
+- ETL：真实旧 Java SQLite 导出 20 张表（含空表）、共 17 行有效数据；导入新库并校验 `rowCountsMatch/rowHashesMatch=true`、旧口令登录与旧 Key 校验通过。
+- 新 Python 服务（production 模式 + 模拟上游）：健康/版本/未认证 401/旧口令登录/旧 Key 管理员鉴权/模型刷新/设置优先级均通过；切换冒烟 a(403 region)→b(429×2)→c 成功，`x_relay.switched=true` 且 `/v1/switches` 记录 1 条；非流式 `pong`；流式 5 个 data 事件含 `[DONE]`；会话续接消息数 4；归档会话 `s-java-archived-1` 恢复 200 且可读；在线备份 `integrity=ok`；治理快照 ARCHIVED。观察窗口 8 次混合请求 0 失败，平均延迟 30.48ms，P95 37.08ms，RSS 86.26→86.36MB（Δ+0.10MB），单 PID，`relay_locks` 残留 0。
+- 回滚：新服务停服 0.0s 并保存 `rollback/new-data-after-switch.db`（`integrity=ok`）；旧库 SHA-256 与行数/完整性与基线完全一致（未被新版写入）。从 `backups/old-pre-cutover.db` 复制为 `rollback/old-restored.db`（哈希一致）并**真实重启旧 Java 服务**：健康检查通过、旧口令登录 200、旧 Key 管理员鉴权 200、显式模型非流式 200、流式 200 含 `[DONE]`；回滚从停新到旧服务重新可用总耗时 **12.97s**。
+- 新增/更新测试：`test_wp7_cutover.py` 增加可选真实 Java 演练用例（需 `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN`）；全量 `pytest` **92 passed**（配 PG + Java 演练环境，耗时 75.55s）；ruff、compileall 通过；代码提交 `80e14a7`。
+
+### 21.3 说明
+
+- 旧 Java 服务在演练中加载的是自身默认模型目录（2 个 glm 模型），新 Python 服务刷新模拟上游 3 个模型后完成切换验证；旧库数据仍为真实 Java 生成（用户/Key/会话/额度/审计结构与时区/epoch ms 真实落库）。
+- 本次仅补齐演练工具（仓库外 JDK/Maven 与构建产物 `target/openrouter-relay-1.0.0.jar`）与演练脚本能力，未改动线上服务、未重新部署。
