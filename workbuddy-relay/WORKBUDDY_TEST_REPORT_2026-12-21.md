@@ -638,3 +638,9 @@
 - 问题：`CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新阶段直接过滤 `:free` 模型，当前失败（429/400）或新出现的模型永远不会被探测，无法恢复或加入。
 - 改动：`app/models/service.py` 刷新导入全部 `:free` 模型，移除 `BLOCKED_IDS` 过滤；`china_available` 改为动态可用性（状态跨刷新保留），静态名单仅作新模型初始引导提示。`app/maintenance.py` 改为 `daily_model_check`：刷新全部 `:free` 模型后，每个启用模型间隔 `RELAY_DAILY_MODEL_CHECK_INTERVAL_SECONDS`（默认 10 秒）询问 `RELAY_DAILY_MODEL_CHECK_ATTEMPTS`（默认 3）次，≥2 次成功判定当日可用，否则不可用；探测串行间隔执行避免撞免费 RPM 限制。`app/main.py` 启动先执行一次，此后每天 `BUSINESS_TIMEZONE` 本地 00:00 执行；停用原 5 分钟健康探测循环（原方案每天数百至两千余次探测会消耗 OpenRouter 免费 1000 RPD 额度）。
 - 测试：更新刷新/探测用例，新增 `test_daily_model_check_lease_spacing_three_attempts_and_majority`、`test_daily_model_availability_survives_catalog_refresh`、`test_daily_model_check_refreshes_catalog_without_prior_manual_refresh`、`test_seconds_until_next_midnight_is_within_one_day`；全量 `pytest` **100 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+
+## 28. 客户端多设备配置脚本（2026-12-21 晚）
+
+- 背景：平台分享域名缺少 `sharecode` 时边缘直接 403「链接不完整」，且该 gate 无法由应用代码绕过；此前仅修复了本机 `models.json`，其他设备使用旧 URL 会复现相同错误。
+- 方案一落地：新增 `scripts/configure_client_model.py`（仅 Python 标准库），将 `key` 与 `sharecode` 同时写入自定义模型 URL；支持 `--monitor-dir` 读取 `share.txt`/`workbuddy_client_creds.json`，或 `--share-link` + 环境变量/文件/交互不回显方式提供 Key；自动匹配/新增模型条目（默认 `wb-relay-auto` / 「中转 · Auto」），写前备份至 `backups/models.json.bak-时间戳`，原子替换，输出脱敏 URL 且不打印 Key/sharecode；支持 `--dry-run`。
+- 测试：`tests/integration/test_client_config_script.py` 2 项；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过。

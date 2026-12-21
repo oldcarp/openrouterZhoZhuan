@@ -214,6 +214,12 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.20 第二十轮：客户端多设备配置脚本（2026-12-21 晚）
+
+- 背景：平台分享域名无 `sharecode` 直接 403「链接不完整」；此前只手工修了本机 `models.json`，其他设备仍用旧 URL 复现同样错误。
+- 新增 `scripts/configure_client_model.py`（仅标准库）：支持 `--monitor-dir` 读取 `share.txt` + `workbuddy_client_creds.json`，或 `--share-link`/环境变量 `RELAY_WORKBUDDY_SHARE_LINK`、`RELAY_WORKBUDDY_CLIENT_KEY`/`--api-key-file`/交互不回显输入 Key；按 id/名称/中转地址匹配已有模型或新增完整 `wb-relay-auto` 条目，URL 写入 `?key=...&sharecode=...`；写前备份到 `backups/models.json.bak-时间戳`，原子替换；输出脱敏 URL，不打印 Key/sharecode；支持 `--dry-run`、`--models-file`。
+- 测试：`tests/integration/test_client_config_script.py` 2 项（更新已有条目+备份+脱敏+幂等、从 monitor 目录新增完整条目）；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+
 ### 3.1.19 第十九轮：模型可用性动态化（2026-12-21 晚）
 
 - 背景：此前 `CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新时直接丢弃未在名单内的 `:free` 模型，导致上游临时 429/400 的模型永远无法恢复、新可用模型无法加入。
