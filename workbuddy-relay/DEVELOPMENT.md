@@ -173,7 +173,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 结果：
 
 - `ruff check`：通过。
-- `pytest`：**67 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 63 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/integration/test_wp1_operations_alerts.py`、`tests/integration/test_security_and_backup.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
+- `pytest`：**74 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 70 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/integration/test_wp1_operations_alerts.py`、`tests/integration/test_security_and_backup.py`、`tests/integration/test_wp2_compat_protocols.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
 - `compileall`：通过。
 - `pip check`：`No broken requirements found.`
 - 测试覆盖：生产配置守卫与完整失败矩阵、数据库迁移/旧库保护/0001→0002 升级、鉴权与角色、Key 哈希与吊销、登录错误、模型刷新过滤、显式/未知模型策略、能力过滤、非流式 403/429/5xx/超时切换、400/401/流中段失败处理、全候选失败 503、流式切换、无 usage 流式额度收尾分片、`/v1/models` 标准 OpenAI 信封、`x_relay`、额度递增、会话隔离、切换审计权限、凭证头优先级、伪造转发头与右向左 XFF 链解析、OpenRouter 客户端请求解析、共享租约互斥/过期接管/心跳、上游槽位拒绝与流中断释放、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却、Prometheus 指标族、`Retry-After` 解析、日志查询 Key/Bearer/Token 脱敏、SQLite 在线备份恢复，以及真实 PostgreSQL 并发迁移、租约接管、共享槽位、额度与限流并发原子性。
@@ -212,6 +212,19 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `TEST_DATABASE_URL` 指向该 PG：`pytest -q` → **60 passed**（含 4 项真实 PG 集成测试）；生产模式 + `DATABASE_URL` 指向 PG 启动冒烟通过：health UP、注册/管理接口 200、`schema_migrations` 0001→0003、11 张表，进程重启与 PG 停启后数据保留（迁移幂等）。
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
+
+### 3.1.9 第八轮：WP-2 协议兼容层（2026-12-21 晚）
+
+- 新增 `app/compat.py`（协议转换与响应/事件合成）与 `app/api/compat.py`（路由与协议级错误包装），对齐旧 Java `OpenAiCompatibilityController` / `AnthropicCompatibilityController` / `GeminiCompatibilityController` / `OllamaCompatibilityController` / `ProtocolChatBridge`：
+  - OpenAI Responses：`POST /v1/responses`（`instructions`/`input` 文本与块、`function_call`/`function_call_output`、`tools`、`previous_response_id`（`resp_<session_id>`）会话续接、合成事件 `response.created/in_progress/output_item.*/output_text.*/completed`）。
+  - OpenAI Legacy：`POST /v1/completions`（非流式 `text_completion`；流式单 chunk + `data: [DONE]`）。
+  - Azure 别名：`/openai/deployments/{deployment}/chat/completions|completions|responses`，deployment 作为默认模型名。
+  - Anthropic Messages：`POST /v1/messages`（system 文本/块、text/image/tool_use/tool_result、`input_schema` 工具、`message_start/content_block_*/message_delta/message_stop` 事件、`max_tokens`/`max_tool` stop_reason 映射）。
+  - Gemini v1beta：`GET /v1beta/models`、`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse` 为 SSE，否则 JSON 数组）；`systemInstruction`/`contents`/`inlineData`/`functionCall`/`functionResponse`/`generationConfig`/`functionDeclarations`。
+  - Ollama：`GET /api/tags|version|ps`、`POST /api/show|chat|generate`（NDJSON 两行合成流、`images`→data URL、`options.num_predict/temperature`、模型不存在 404）。
+- 鉴权：全部兼容入口复用 `credential_from_request`（`x-relay-api-key`/`x-api-key`/`api-key`/`x-goog-api-key`/`query key`/`Authorization`，`/api/**` 匿名回环仅 `RELAY_COMPAT_ANONYMOUS_LOOPBACK=true` 时允许）；错误按协议包装为 OpenAI / Anthropic / Gemini / Ollama 格式。
+- 首字延迟限制（与旧系统一致）：Responses/Anthropic/Gemini/Legacy/Ollama 先完整读取上游非流式响应再合成目标协议事件，首字延迟≈完整响应时长；OpenAI Chat（含 Azure chat）保持原生增量透传。
+- 测试：`tests/integration/test_wp2_compat_protocols.py` 7 项通过；全量 `pytest` **74 passed**（配本机 PG）/ 70 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
 
 ### 3.1.8 第七轮补充：修改密码与在线备份下载（2026-12-21 晚）
 

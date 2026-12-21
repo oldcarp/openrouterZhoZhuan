@@ -22,6 +22,7 @@ from .api import (
     sessions,
     switches,
 )
+from .api import compat as compat_api
 from .audit import ManagementAuditService
 from .auth import AuthService
 from .config import Settings
@@ -165,6 +166,7 @@ def create_app(
     app.include_router(admin_sessions.router)
     app.include_router(admin_operations.router)
     app.include_router(admin_backup.router)
+    app.include_router(compat_api.router)
     return app
 
 
