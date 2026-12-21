@@ -437,3 +437,33 @@
 - 全量 `pytest` **84 passed**（配本机 PG）/ 80 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过；提交 `77c68c4`。
 - 重新发布线上验证（PID 5879）：`/v1/admin/governance/report` 200（10 数据集、totalRows=14）；`cleanup` dry-run 200（全部 dry_run）；`trends?days=7` 200（7 点、9 项对比）；`export?dataset=audit&format=csv` 200 text/csv 1424 字节；`POST /snapshots` 200（datasetCount=10、totalRows=15、ARCHIVED/LOCAL、payloadHash 64 位、15246 字节）；`visualize` 200 text/html 带 CSP；`download` 15246 字节与 payloadSizeBytes 一致；`diff` 200（10 个数据集）；归档对象 verify → VERIFIED（checksum/size 均匹配）；restore-verify → VERIFIED、restoreVerified=true；stats objects=1、VERIFIED；审计 `governance.snapshot.create`=1。
 - 未完成/说明：① `s3` 真实目标环境 verify 未执行（本机无真实 S3 凭据，仅完成 mock S3 验证）；② 快照定时自动生成与清理调度循环（旧 `GovernanceSnapshotScheduler`/`DataGovernanceScheduler`）、`capacityForecast` 与保留建议自动算法需随 WP-5 落地；③ 趋势/快照中的 `hourlyCapacity` 当前为 null。
+
+## 18. 第十二轮：WP-5 流量画像、容量预测与校准实验/计划（2026-12-21 晚）
+
+### 18.1 实现内容
+
+- 迁移 `0007_wp5_calibration`：`calibration_experiments`（含 `active_slot` 唯一约束、规则前后值）、`calibration_experiment_metrics_daily`（experiment/variant/date 唯一）、`calibration_experiment_plans` 及索引；迁移版本断言 0001→0007。
+- `app/traffic.py`：`record_attempt` 写入 `model_traffic_daily` / `model_traffic_breakdown_daily`(pool,request_type) / `model_traffic_hourly`（token、成本、usageSamples、10 档延迟直方图；429/403 region/408/504 超时分类）；`record_usage` 流式 usage 补记；`score` 与上下文画像融合按 `RELAY_TRAFFIC_MIN_SAMPLES` 平滑（无样本 0.5）；profiles/breakdown 30 秒缓存；日/小时/维度查询。
+- 运行时接入（`app/relay.py`、`app/scheduling.py`）：非流式成功/失败与流式首包按上游尝试记账（429 重试逐次记录），流式 usage 分片补记 token/成本；调度 `traffic_performance` 改用真实画像，`/v1/admin/scheduling/explain` 同步。
+- `app/capacity.py`：容量日报（模型画像、并发/上下文/流量权重建议、理论 RPM）；日预测（回归+均值混合、增长率、并发风险、维度占比）；小时模型（24 时分画像、P50/P90/P95/P99、token/成本预测、LOO 残差经验 Z 95% 区间校准、泊松方差下限、置信度与 notes）。
+- `app/calibration.py`：
+  - 阈值校准报告：10 项建议（并发、上下文、流量权重、五类告警阈值、最小样本、流量保留期）+ 活跃告警/失败事件/治理可清理告警。
+  - 校准实验：CANARY/OBSERVATION 参数校验与规范化；单活实验、活跃告警禁启；CANARY 改写目标规则灰度权重并记录前后值；评估时守卫（失败率/429 率增量与绝对值、延迟放大）、最小样本早停、到期完成、规则漂移检测；stop 保持外部规则变更并标记漂移；promote 写回基础权重；按稳定桶分组旁路记账；对比差异与处置效果；HTML 复盘/对比（转义 + SVG + CSP）。
+  - 校准计划：创建/更新/取消/删除/立即运行/到期扫描启动（已有实验时 DEFERRED、失败写 lastError）、运行中计划与实验状态对账；后台 `_calibration_loop` 通过 `relay_locks` 租约互斥执行并写自动转换/自动启动审计。
+- 治理回填：`GET /v1/admin/governance/trends` 返回真实 `capacityForecast` 与按旧 Java 规则计算的保留建议；快照 payload 写入 `hourlyCapacity`；快照 diff 计算 `hourlyAttemptsDelta`。
+- 路由：`app/api/admin_capacity.py`、`app/api/admin_calibration.py`（管理员鉴权、实验/计划审计）。
+- 测试 `tests/integration/test_wp5_capacity_calibration.py` 3 项；全量 `pytest` **87 passed**（配本机 PG）/ 83 passed + 4 skipped（无 PG）；ruff、compileall 通过；提交 `eea4315`。
+
+### 18.2 线上验证（重新发布，PID 3255，`verified=true`）
+
+- 真实聊天 2 次（`~recursive/flint-latest:free` / `recursive/flint-v1.1:free`，均 200）后：`/v1/admin/capacity/report?days=7` 200（attempts=2、success=2、models=3、quota tokens=284（含此前轮次累计）、recommendedConcurrency=4、insufficient_traffic_samples）；`/capacity/forecast?days=7&horizonDays=3` 200（dailyForecast=3、projectedAttempts=3、confidence=low、risk=scale_up_recommended）；`/capacity/hourly?days=7&horizonHours=4` 200（attempts=2、hourly tokens=28、series=165、hourlyForecast=4、intervalCalibrations=3、P95=5000ms）。
+- `/v1/admin/scheduling/explain?pool=text` 200：traffic_performance rawScore 出现非 0.5 值（0.4794/0.4821，说明流量画像已生效）。
+- `/v1/admin/calibration/report?days=7` 200（recommendations=10、activeAlerts=0、datasets=10、warnings=0）。
+- 实验：`POST /experiments`（OBSERVATION）200 RUNNING、guardrailMinSamples=5；evaluate 200 RUNNING；visualize 200 text/html + CSP + `<svg>`；stop 200 CANCELLED / manual_cancelled；审计 `calibration_experiment.start` totalElements=1。
+- 计划：create 200 PENDING；update 200（notes 已更新）；cancel 200 CANCELLED；delete 200。
+- 治理：`/trends?days=7` 200 且 `capacityForecast` 非空（7 天预测）；`POST /snapshots` 200（ARCHIVED、86459 字节）；download 解析确认 `hourlyCapacity` 非空（hourlyAttempts=2、24 小时预测）且 `trendReport.capacityForecast` 非空。
+- 备注：平台边缘 WAF 会拦截请求正文含 `<script>` 的请求（返回 403 WAF 页面，非应用行为）；线上验证改用普通备注，HTML 转义由离线集成测试覆盖。
+
+### 18.3 未完成/说明
+
+- 仍待后续：WP-6 旧 Java 数据 ETL/核对、WP-7 切换与回滚演练；WP-3 的 `keys/quotas/tenant` 路由尾巴；WP-4 治理清理/快照定时调度循环；真实 S3 目标 verify；WP-5 流量三表 PG 并发专项压测。

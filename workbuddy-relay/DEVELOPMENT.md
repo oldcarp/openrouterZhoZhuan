@@ -213,6 +213,21 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.12 第十二轮：WP-5 流量画像、容量预测与校准实验/计划（2026-12-21 晚）
+
+- 迁移 `0007_wp5_calibration`：新增 `calibration_experiments`（active_slot 唯一保证单活实验、规则前后值与漂移校验）、`calibration_experiment_metrics_daily`（experiment/variant/date 唯一）、`calibration_experiment_plans`（status/enabled/scheduled_at 索引）。
+- `app/traffic.py`（对应旧 `ModelTrafficStatsService`）：`record_attempt` 原子 upsert `model_traffic_daily` / `model_traffic_breakdown_daily`(pool,request_type) / `model_traffic_hourly`（含 token/cost/usageSamples/10 档延迟直方图）；`record_usage` 流式补记 token/成本；成功/失败/429/403 区域/超时判定；`score` 加权失败率+延迟惩罚并按 minSamples 置信度平滑（无样本 0.5）；`profiles`/`breakdown_profiles` 30s 缓存；`daily_traffic`/`hourly_traffic`/`breakdown_summaries`。
+- `app/relay.py` 接入：非流式按上游尝试记录成功（伴随 usage/成本）与失败（429 重试逐次记录）；流式在首包记录 attempt，usage 分片到达时 `record_usage`；`scheduling.rule_score("traffic_performance")` 改用 `traffic_score_for(model, pool, request_type)`（上下文画像按 minSamples 与全局画像融合），`/v1/admin/scheduling/explain` 同步。
+- `app/capacity.py`（对应旧 `CapacityAdvisorService`/`CapacityForecastService`/`CapacityHourlyService`）：容量日报（模型画像、并发/上下文/流量权重建议、理论 RPM）；日预测（线性回归+均值混合 0.5、增长率、并发风险、维度占比）；小时模型（24 时分画像、P50/P90/P95/P99 固定桶近似、token/成本预测、LOO 残差经验 Z 校准、泊松方差下限、时段置信度）。
+- `app/calibration.py`：
+  - `ThresholdCalibrationService.report(days)`：10 项校准建议（并发、上下文、流量权重、五类告警阈值、最小样本、流量保留期）+ 活跃告警/失败事件/治理可清理告警。
+  - `CalibrationService`：实验 normalize/start（单活、活跃告警禁启、CANARY 改写目标规则灰度权重并记录前后值）/evaluate（守卫：失败率增量与绝对值、429 率增量与绝对值、延迟放大；最小样本早停；到时完成；规则漂移检测）/stop（保持外部规则变更并标记漂移）/promote（写回基础权重）；OBSERVATION 旁路与 CANARY 稳定桶分流记账；计划 CRUD/cancel/runNow/runDue（到期启动、已有实验时 DEFERRED、失败记录 lastError）/reconcile；compare 差异与处置效果；HTML 复盘/对比（全部字段转义、SVG 图、CSP `default-src 'none'`）。
+  - 后台 `_calibration_loop` 通过 `relay_locks` 租约互斥执行评估/同步/到期启动并写 `calibration_experiment.auto_*`、`calibration_plan.auto_start*` 审计。
+- 治理回填：`GET /v1/admin/governance/trends` 返回真实 `capacityForecast` 与按 Java 规则生成的保留建议；快照 payload 写入 `hourlyCapacity`（小时容量报告）；快照 diff 计算 `hourlyAttemptsDelta`。
+- 路由：`app/api/admin_capacity.py`、`app/api/admin_calibration.py`（全部管理员鉴权，实验/计划写审计 `calibration_experiment.*`/`calibration_plan.*`）。
+- 测试 `tests/integration/test_wp5_capacity_calibration.py` 3 项；迁移版本断言同步追加 `0007_wp5_calibration`；更新 WP-4 占位断言为真实容量预测/小时容量。全量 `pytest` **87 passed**（配 PG）/ 83 passed + 4 skipped（无 PG）；ruff、compileall 通过。
+- 说明：真实 S3 校验、治理清理/快照定时调度循环、`traffic` 三表跨实例原子 upsert 的 PG 并发专项压测未在本轮新增（表与写入已兼容 PG，等待后续轮次）。
+
 ### 3.1.11 第十轮：WP-4 数据治理、快照与归档（2026-12-21 晚）
 
 - 迁移 `0006_wp4_governance`：新增 `model_traffic_daily`、`model_traffic_breakdown_daily`、`model_traffic_hourly`（空表骨架，WP-5 写入）与 `governance_report_snapshots`、`governance_archive_objects` 及索引。
