@@ -267,3 +267,9 @@ def test_compat_key_headers_take_precedence_over_gateway_authorization(client_fa
     assert response.status_code == 200
     assert client.get("/v1/models", headers={"x-api-key": token}).status_code == 200
     assert client.get(f"/v1/models?key={token}").status_code == 200
+    # WorkBuddy 自定义模型客户端会同时发送被网关改写的 X-API-Key/Authorization 与 URL 查询 key
+    response = client.get(
+        f"/v1/models?key={token}",
+        headers={"x-api-key": "platform-injected", "Authorization": "Bearer injected"},
+    )
+    assert response.status_code == 200

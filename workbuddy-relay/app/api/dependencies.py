@@ -18,15 +18,20 @@ ServicesDep = Annotated[Services, Depends(get_services)]
 
 
 def credential_from_request(request: Request, services: Services) -> str | None:
-    # WorkBuddy 平台网关会向内网注入自身的 Authorization 头，客户端原始 Authorization
-    # 无法透传；因此显式兼容头与查询参数优先于 Authorization。
-    for header in ("x-relay-api-key", "x-api-key", "api-key", "x-goog-api-key"):
+    # WorkBuddy 平台网关会覆盖 Authorization 并改写 X-API-Key；显式兼容头优先，
+    # 其次查询参数 key（客户端可把 key 固定在 URL 查询串里绕过网关改写），最后才是
+    # 可能被改写的 X-API-Key / Authorization。
+    for header in ("x-relay-api-key", "x-goog-api-key"):
         value = request.headers.get(header)
         if value and value.strip():
             return "Bearer " + value.strip()
     query_key = request.query_params.get("key")
     if query_key and query_key.strip():
         return "Bearer " + query_key.strip()
+    for header in ("x-api-key", "api-key"):
+        value = request.headers.get(header)
+        if value and value.strip():
+            return "Bearer " + value.strip()
     authorization = request.headers.get("authorization")
     if authorization and authorization.strip():
         return authorization.strip()
