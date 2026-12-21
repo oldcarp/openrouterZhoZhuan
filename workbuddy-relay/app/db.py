@@ -240,6 +240,37 @@ OPERATIONAL_METRICS_DAILY = Table(
     Index("idx_operational_metrics_date", "date"),
 )
 
+RELAY_POLICIES = Table(
+    "relay_policies",
+    METADATA,
+    Column("id", String(191), primary_key=True),
+    Column("scope_type", String(16), nullable=False),
+    Column("scope_id", String(128), nullable=False),
+    Column("daily_token_limit", Integer, nullable=True),
+    Column("request_window_limit", Integer, nullable=True),
+    Column("scheduling_priority_limit", Integer, nullable=True),
+    Column("scheduling_weight", Float, nullable=True),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    UniqueConstraint("scope_type", "scope_id", name="ux_relay_policies_scope"),
+    Index("idx_relay_policies_scope", "scope_type", "scope_id"),
+)
+
+RELAY_SCHEDULING_RULES = Table(
+    "relay_scheduling_rules",
+    METADATA,
+    Column("name", String(64), primary_key=True),
+    Column("base_weight", Float, nullable=False),
+    Column("canary_weight", Float, nullable=True),
+    Column("canary_percent", Integer, nullable=False, default=0),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("description", String(255), nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Index("idx_relay_scheduling_rules_enabled", "enabled"),
+)
+
 LEGACY_TABLES = {
     "users",
     "api_keys",

@@ -13,10 +13,12 @@ from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .operations import OperationsService
+from .policy import PolicyService
 from .provider.openrouter import OpenRouterClient
 from .quota import QuotaService
 from .rate_limit import RateLimiter
 from .relay import RelayService
+from .scheduling import SchedulingRuleService
 from .sessions import SessionService
 
 
@@ -38,3 +40,5 @@ class Services:
     maintenance: MaintenanceService
     alerts: AlertEvaluator
     operations: OperationsService
+    policies: PolicyService
+    rules: SchedulingRuleService

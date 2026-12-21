@@ -14,6 +14,8 @@ from .api import (
     admin_audit,
     admin_backup,
     admin_operations,
+    admin_policies,
+    admin_scheduling,
     admin_sessions,
     auth,
     chat,
@@ -34,10 +36,12 @@ from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .operations import OperationsService
+from .policy import PolicyService
 from .provider.openrouter import OpenRouterClient
 from .quota import QuotaService
 from .rate_limit import RateLimiter
 from .relay import RelayService
+from .scheduling import SchedulingRuleService
 from .services import Services
 from .sessions import SessionService
 
@@ -60,7 +64,9 @@ def create_app(
     auth_service.ensure_static_key()
     model_service = ModelService(database, settings)
     provider_client = provider or OpenRouterClient(settings)
-    quota_service = QuotaService(database, settings)
+    policy_service = PolicyService(database, settings)
+    rule_service = SchedulingRuleService(database, settings)
+    quota_service = QuotaService(database, settings, policies=policy_service)
     metrics = RelayMetrics()
     alert_evaluator = AlertEvaluator(metrics, settings)
     operations_service = OperationsService(database, settings)
@@ -93,6 +99,8 @@ def create_app(
         provider=provider_client,
         upstream_gate=upstream_gate,
         operations=operations_service,
+        policies=policy_service,
+        rules=rule_service,
     )
     services = Services(
         settings=settings,
@@ -111,6 +119,8 @@ def create_app(
         maintenance=maintenance_service,
         alerts=alert_evaluator,
         operations=operations_service,
+        policies=policy_service,
+        rules=rule_service,
     )
 
     @asynccontextmanager
@@ -166,6 +176,8 @@ def create_app(
     app.include_router(admin_sessions.router)
     app.include_router(admin_operations.router)
     app.include_router(admin_backup.router)
+    app.include_router(admin_policies.router)
+    app.include_router(admin_scheduling.router)
     app.include_router(compat_api.router)
     return app
 

@@ -10,6 +10,8 @@ from .db import (
     OPERATIONAL_EVENTS,
     OPERATIONAL_METRICS_DAILY,
     RELAY_LOCKS,
+    RELAY_POLICIES,
+    RELAY_SCHEDULING_RULES,
 )
 
 
@@ -36,9 +38,17 @@ def migration_0004_wp1_operations_metrics(conn: Connection) -> None:
             index.create(bind=conn, checkfirst=True)
 
 
+def migration_0005_wp3_policies_scheduling(conn: Connection) -> None:
+    for table in (RELAY_POLICIES, RELAY_SCHEDULING_RULES):
+        table.create(bind=conn, checkfirst=True)
+        for index in table.indexes:
+            index.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS = [
     ("0001_initial", migration_0001_initial),
     ("0002_wp1_indexes", migration_0002_wp1_indexes),
     ("0003_wp1_health_probe_timestamp", migration_0003_wp1_health_probe_timestamp),
     ("0004_wp1_operations_metrics", migration_0004_wp1_operations_metrics),
+    ("0005_wp3_policies_scheduling", migration_0005_wp3_policies_scheduling),
 ]

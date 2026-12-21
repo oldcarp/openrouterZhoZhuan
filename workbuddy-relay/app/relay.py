@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from . import scheduling
 from .auth import Identity
 from .config import Settings
 from .coordination import GateLease, UpstreamRequestGate
@@ -60,6 +61,8 @@ class RelayService:
         provider: OpenRouterClient | Any,
         upstream_gate: UpstreamRequestGate,
         operations: Any | None = None,
+        policies: Any | None = None,
+        rules: Any | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -70,6 +73,8 @@ class RelayService:
         self.provider = provider
         self.upstream_gate = upstream_gate
         self.operations = operations
+        self.policies = policies
+        self.rules = rules
 
     def _op(self, metric: str) -> None:
         if self.operations is not None:
@@ -380,9 +385,11 @@ class RelayService:
             identity.api_key_id,
         )
         outbound_messages = [self._clean_message(message) for message in turn.effective_messages]
-        modality, candidates = self._resolve_candidates(payload, turn.effective_messages)
         estimated = self.quota.estimate_tokens(outbound_messages)
         self.quota.require_quota(identity.api_key_id, estimated)
+        modality, candidates = self._resolve_candidates(
+            payload, turn.effective_messages, identity
+        )
         outbound_payload = {
             key: value for key, value in payload.items() if key not in INTERNAL_FIELDS
         }
@@ -400,6 +407,7 @@ class RelayService:
         self,
         payload: dict[str, Any],
         messages: list[dict[str, Any]],
+        identity: Identity | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         requested = payload.get("model")
         if isinstance(requested, str) and requested.strip() and requested.strip().lower() != "auto":
@@ -423,7 +431,46 @@ class RelayService:
         ]
         if not candidates:
             raise ApiError.unavailable("暂无符合请求能力的可用免费模型")
-        return modality, candidates
+        if self.policies is None or self.rules is None or identity is None:
+            return modality, candidates
+        token_estimate = self.quota.estimate_tokens(messages)
+        policy = self.policies.resolve_for_api_key(identity.api_key_id)
+        max_tokens = payload.get("max_tokens")
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool):
+            alternate = payload.get("max_completion_tokens")
+            max_tokens = (
+                alternate
+                if isinstance(alternate, int) and not isinstance(alternate, bool)
+                else None
+            )
+        context = scheduling.build_context(
+            pool=modality,
+            api_key_id=identity.api_key_id,
+            token_estimate=token_estimate,
+            requested_priority=payload.get("priority"),
+            requested_weight=payload.get("weight"),
+            policy=policy,
+            tools=needs_tools,
+            streaming=bool(payload.get("stream")),
+            max_output_tokens=max_tokens,
+        )
+        explanation = scheduling.explain_models(
+            candidates, self.quota, identity.api_key_id, context, self.rules
+        )
+        selected_id = explanation["selected_model"]
+        if selected_id is None:
+            raise ApiError.unavailable("当前模型池额度不足或无健康和限流可用模型")
+        selected = next(model for model in candidates if model["id"] == selected_id)
+        priority_limit = context.required_priority
+        ordered = [selected] + [
+            model
+            for model in candidates
+            if model["id"] != selected_id
+            and _within_priority(model, priority_limit)
+            and model.get("health_score") is not None
+            and float(model["health_score"]) >= 0.0
+        ]
+        return modality, ordered
 
     @staticmethod
     def _detect_modality(payload: dict[str, Any], messages: list[dict[str, Any]]) -> str:
@@ -611,3 +658,13 @@ class RelayService:
     def _fallback_tokens(self, prepared: PreparedRequest, content: str) -> int:
         assistant = [{"role": "assistant", "content": content or ""}]
         return prepared.estimated_tokens + self.quota.estimate_tokens(assistant)
+
+
+def _within_priority(model: dict[str, Any], priority_limit: int) -> bool:
+    priority = model.get("priority")
+    if priority is None:
+        return True
+    try:
+        return int(str(priority).strip()) <= priority_limit
+    except (TypeError, ValueError):
+        return True

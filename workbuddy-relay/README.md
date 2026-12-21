@@ -85,6 +85,11 @@ python -m app
 - `GET /v1/admin/alerts`
 - `POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary`、`GET /v1/admin/operations/metrics`
 - `GET /v1/admin/backup/sqlite`（管理员在线备份下载）
+- WP-3 策略与调度（管理员）：
+  - `GET /v1/admin/policies`、`GET /v1/admin/policies/effective/{apiKeyId}`、`GET|PUT|DELETE /v1/admin/policies/{scopeType}/{scopeId}`（DEFAULT→TENANT→USER→API_KEY 继承，TTL `RELAY_POLICY_CACHE_SECONDS`）
+  - `GET /v1/admin/scheduling/rules`、`GET|PUT|DELETE /v1/admin/scheduling/rules/{name}`（七条内置规则、基础/灰度权重与 `canaryPercent` 稳定分桶）
+  - `GET /v1/admin/scheduling/explain`（`pool`/`apiKeyId`/`tokenEstimate`/`requestedPriority`/`requestedWeight`/`tools`/`streaming`/`maxOutputTokens`，返回 `selectedModel`、`canaryBucket` 与各候选规则级评分）
+  - 说明：`RELAY_POLICY_DEFAULT_SCHEDULING_PRIORITY` 默认 99（旧 Java 默认 0，Python 版保留多模型故障切换）；额度与请求窗口按有效策略执行`
 - 兼容协议（WP-2，鉴权与 `/v1/**` 共用凭据头/查询参数；流式为首版合成——先完整读取上游响应再合成目标协议事件，首字延迟≈完整响应时长）：
   - `POST /v1/responses`、`POST /v1/completions`
   - `POST /openai/deployments/{deployment}/chat/completions`、`/completions`、`/responses`（Azure 别名，deployment 可作模型名）
@@ -100,7 +105,7 @@ python -m app
 .\.venv\Scripts\python.exe -m compileall -q app
 ```
 
-当前 74 项测试通过（未配置 `TEST_DATABASE_URL` 时 70 passed + 4 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0004 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）（含 `0003_wp1_health_probe_timestamp`）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
+当前 79 项测试通过（未配置 `TEST_DATABASE_URL` 时 75 passed + 4 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0005 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）、多级策略继承与审计、七条调度规则灰度权重与解释接口、策略额度/请求窗口/优先级在运行时的生效（含 `0003_wp1_health_probe_timestamp`）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
 
 SQLite 容量相关：默认 `RELAY_SQLITE_SYNCHRONOUS=FULL`；高并发场景可设为 `NORMAL`（WAL 模式下实测吞吐约提升 2.8 倍，极端断电可能丢失最后事务）。备份恢复脚本：`python scripts/backup_sqlite.py --source data/relay.db --output-dir backups`，恢复前须停止服务并追加 `--yes`：`python scripts/restore_sqlite.py --backup <file> --target data/relay.db --yes`。
 

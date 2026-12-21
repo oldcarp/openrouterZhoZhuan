@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     relay_session_cleanup_interval_seconds: int = Field(default=3_600, ge=1)
     relay_session_cleanup_initial_delay_seconds: int = Field(default=60, ge=0)
     relay_quota_default_daily_token_limit: int = 1_000_000_000
+    relay_quota_default_request_window_limit: int = Field(default=0, ge=0)
     relay_background_tasks_enabled: bool = True
     relay_refresh_enabled: bool = True
     relay_refresh_interval_seconds: int = Field(default=86_400, ge=1)
@@ -93,6 +94,13 @@ class Settings(BaseSettings):
     relay_alert_upstream_error_rate: float = Field(default=0.05, ge=0.0, le=1.0)
     # 运营日指标内存缓冲落库周期
     relay_operational_metrics_flush_interval_seconds: int = Field(default=15, ge=1)
+
+    # WP-3 策略与调度（对应旧 relay.policy.* / relay.scheduling.*）
+    relay_policy_cache_seconds: int = Field(default=15, ge=0)
+    # 旧 Java 默认 0（仅 priority=0 模型可调度）；Python 默认 99 以保留多模型故障切换，可用策略收紧
+    relay_policy_default_scheduling_priority: int = Field(default=99, ge=0, le=99)
+    relay_policy_default_scheduling_weight: float = 1.0
+    relay_scheduling_rule_cache_seconds: int = Field(default=15, ge=0)
 
     business_timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False

@@ -88,7 +88,8 @@ def test_explicit_model_and_unknown_model_auto_route(client_factory) -> None:
         json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hello"}]},
     )
     assert unknown.status_code == 200
-    assert provider.chat_calls[1][0] == "z-ai/glm-5.3:free"
+    # WP-3 调度引入后 quota_usage 规则会优先选择当日未使用的模型，未知模型仍被自动路由
+    assert provider.chat_calls[1][0] in {"z-ai/glm-5.3:free", "~z-ai/glm-latest:free"}
 
 
 def test_unknown_model_rejected_when_auto_route_disabled(client_factory) -> None:
@@ -639,6 +640,8 @@ def test_fresh_database_contains_all_required_tables(tmp_path) -> None:
         "relay_rate_limit_events",
         "operational_events",
         "operational_metrics_daily",
+        "relay_policies",
+        "relay_scheduling_rules",
     }
     assert expected.issubset(tables)
     with database.engine.connect() as conn:
@@ -648,6 +651,7 @@ def test_fresh_database_contains_all_required_tables(tmp_path) -> None:
         "0002_wp1_indexes",
         "0003_wp1_health_probe_timestamp",
         "0004_wp1_operations_metrics",
+        "0005_wp3_policies_scheduling",
     ]
     database.dispose()
 
@@ -694,6 +698,7 @@ def test_old_0001_database_upgrades_indexes_without_data_loss(tmp_path) -> None:
         "0002_wp1_indexes",
         "0003_wp1_health_probe_timestamp",
         "0004_wp1_operations_metrics",
+        "0005_wp3_policies_scheduling",
     ]
     assert username == "legacy"
     index_names = {

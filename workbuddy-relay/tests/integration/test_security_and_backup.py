@@ -108,6 +108,7 @@ def test_admin_sqlite_backup_download(client_factory, tmp_path) -> None:
         "0002_wp1_indexes",
         "0003_wp1_health_probe_timestamp",
         "0004_wp1_operations_metrics",
+        "0005_wp3_policies_scheduling",
     ]
     assert str(integrity).lower() == "ok"
 

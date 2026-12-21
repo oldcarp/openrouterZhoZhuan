@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, select, update
@@ -10,12 +11,36 @@ from sqlalchemy.exc import IntegrityError
 from .config import Settings
 from .db import API_KEY_QUOTAS, Database
 from .errors import ApiError
+from .policy import EffectivePolicy
 
 
 class QuotaService:
-    def __init__(self, database: Database, settings: Settings) -> None:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        policies: Any | None = None,
+    ) -> None:
         self.database = database
         self.settings = settings
+        self.policies = policies
+
+    def _effective(self, api_key_id: str) -> EffectivePolicy:
+        if self.policies is not None:
+            return self.policies.resolve_for_api_key(api_key_id)
+        weight = float(self.settings.relay_policy_default_scheduling_weight)
+        if weight != weight or weight <= 0.0:
+            weight = 1.0
+        return EffectivePolicy(
+            daily_token_limit=max(0, int(self.settings.relay_quota_default_daily_token_limit)),
+            request_window_limit=max(
+                0, int(self.settings.relay_quota_default_request_window_limit)
+            ),
+            scheduling_priority_limit=min(
+                99, max(0, int(self.settings.relay_policy_default_scheduling_priority))
+            ),
+            scheduling_weight=weight,
+        )
 
     def business_date(self) -> str:
         return datetime.now(ZoneInfo(self.settings.business_timezone)).date().isoformat()
@@ -42,16 +67,36 @@ class QuotaService:
             ).scalar_one()
         return int(value or 0)
 
-    def has_quota(self, api_key_id: str, estimated_tokens: int) -> bool:
-        limit = self.settings.relay_quota_default_daily_token_limit
-        if limit <= 0:
-            return True
-        return self.used_total(api_key_id) + max(0, estimated_tokens) <= limit
+    def used_for_model(self, api_key_id: str, model_id: str) -> int:
+        today = self.business_date()
+        with self.database.engine.connect() as conn:
+            value = conn.execute(
+                select(func.coalesce(func.sum(API_KEY_QUOTAS.c.used_tokens), 0)).where(
+                    API_KEY_QUOTAS.c.api_key_id == api_key_id,
+                    API_KEY_QUOTAS.c.model_id == model_id,
+                    API_KEY_QUOTAS.c.date == today,
+                )
+            ).scalar_one()
+        return int(value or 0)
+
+    def has_quota(
+        self, api_key_id: str, estimated_tokens: int, model_id: str | None = None
+    ) -> bool:
+        policy = self._effective(api_key_id)
+        limit = policy.daily_token_limit
+        if limit > 0 and self.used_total(api_key_id) + max(0, estimated_tokens) > limit:
+            return False
+        window_limit = policy.request_window_limit
+        if window_limit > 0 and self.request_count(api_key_id) >= window_limit:
+            return False
+        return True
 
     def record(self, api_key_id: str, model_id: str, tokens: int) -> tuple[int, int]:
         safe_tokens = max(0, tokens)
         today = self.business_date()
-        limit = self.settings.relay_quota_default_daily_token_limit
+        policy = self._effective(api_key_id)
+        limit = policy.daily_token_limit
+        window_limit = policy.request_window_limit
         row_id = hashlib.sha256(f"{api_key_id}\0{model_id}\0{today}".encode()).hexdigest()
         next_used = API_KEY_QUOTAS.c.used_tokens + safe_tokens
         if limit > 0:
@@ -59,6 +104,7 @@ class QuotaService:
         values = {
             "used_tokens": next_used,
             "token_limit": limit,
+            "request_window_limit": window_limit,
             "request_window_used": API_KEY_QUOTAS.c.request_window_used + 1,
         }
         filters = (
@@ -79,7 +125,7 @@ class QuotaService:
                                 model_id=model_id,
                                 token_limit=limit,
                                 used_tokens=min(limit, safe_tokens) if limit > 0 else safe_tokens,
-                                request_window_limit=0,
+                                request_window_limit=window_limit,
                                 request_window_used=1,
                             )
                         )
@@ -105,6 +151,8 @@ class QuotaService:
                 total += 8
         return max(1, total)
 
-    def require_quota(self, api_key_id: str, tokens: int) -> None:
-        if not self.has_quota(api_key_id, tokens):
+    def require_quota(
+        self, api_key_id: str, tokens: int, model_id: str | None = None
+    ) -> None:
+        if not self.has_quota(api_key_id, tokens, model_id=model_id):
             raise ApiError.rate_limited("API Key 当日额度不足")
