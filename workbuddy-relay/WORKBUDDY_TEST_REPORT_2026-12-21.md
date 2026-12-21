@@ -417,3 +417,23 @@
 - 全量 `pytest` **79 passed**（配本机 PG）/ 75 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过；既有测试中因调度引入 `quota_usage` 负载均衡而调整 1 处未知模型自动路由断言（仍断言 200 且落到有效模型）。
 - 重新发布并线上验证（PID 3652）：`/v1/admin/scheduling/rules` 返回 7 条规则与默认权重；`/v1/admin/scheduling/explain`（pool=text, tools=true）200：5 个候选全部 eligible、`canaryBucket=3286`、`priorityLimit=99`、`requestType=TOOL_CALL`、首候选 rules 为七条规则顺序；临时 `USER:__wp3_smoke__` 策略 PUT/列表/DELETE 200 且审计 `policy.upsert`/`policy.delete` 各 1 条；无效 Key 401。
 - 未在本轮迁移的管理接口：`/v1/admin/keys/**`、`/v1/admin/quotas/**`、`/v1/admin/users/{id}/tenant` 的路由层（服务层 `update_quota_limits`/`assign_tenant` 已就绪）；WP-4/WP-5/WP-6/WP-7 仍待推进。
+
+## 17. 第十一轮：WP-4 数据治理、快照与归档（2026-12-21 晚）
+
+### 17.1 实现内容
+
+- 迁移 `0006_wp4_governance`：`model_traffic_daily`、`model_traffic_breakdown_daily`、`model_traffic_hourly`（空表骨架，WP-5 写入）、`governance_report_snapshots`、`governance_archive_objects` 及索引。
+- `app/governance.py`（`GovernanceService` + `SnapshotArchiveService`）与 `app/api/admin_governance.py`：
+  - 十类数据集（audit/switch/traffic/traffic_breakdown/traffic_hourly/quota/operations_event/operations_metrics/archived_session/governance_snapshot）保留天数由 `RELAY_GOVERNANCE_*_RETENTION_DAYS` 配置；`GET /report` 返回数据集快照与审计/切换/流量/配额/归档汇总。
+  - `POST /cleanup?dryRun=`：dry-run 只读；非 dry-run 用 `relay_locks` 租约互斥（冲突 409），按 `BATCH_SIZE`/`MAX_BATCHES` 分批删除并标记 `truncated`，写 `governance.cleanup` 审计。
+  - `GET /trends?days=&horizonDays=`：当前/上一周期按日聚合 + 9 项指标对比（changeRate/direction）+ 保留建议占位（`capacityForecast` 为 null，待 WP-5）。
+  - `GET /export?dataset=&from=&to=&limit=&format=csv|jsonl`：默认近 30 天、默认 10,000 行、上限 100,000；时间列按日期字符串或 epoch ms 边界过滤；写 `governance.export` 审计。
+  - 快照：`POST /snapshots`（payload = governanceReport + trendReport + hourlyCapacity:null，SHA-256 + 大小落库并自动归档）、列表、详情、`/diff`、`/visualize`（HTML，CSP `default-src 'none'` + nosniff）、`/download`（JSON 附件）、`/{id}/archive`；审计 `governance.snapshot.create`/`archive`。
+  - 归档：模式 `local`（写本地目录）或 `s3`（自实现 AWS SigV4 PUT/GET，支持 path-style、session token）；归档对象记录 SHA-256/大小/生命周期（`local-retain-Nd`/`local-forever`/`s3-lifecycle:<rule>`/`s3-external-no-expiry`，状态 ACTIVE/EXPIRED/FOREVER）；`verify`/`restore-verify` 校验校验和与大小并判定 VERIFIED/CORRUPTED/MISSING/FAILED，恢复验证额外确认 payload 可解析为治理快照；`verify-batch`（默认 20、上限 100）、`stats`、`lifecycle-policy`；审计 `governance.archive_object.verify`/`restore_verify`/`verify_batch`。
+
+### 17.2 测试与线上验证
+
+- 新增 `tests/integration/test_wp4_governance.py` 5 项：报表/清理 dry-run→截断批处理→完成与审计；趋势与 CSV/JSONL 导出及参数校验；快照-差异-HTML-下载-本地归档-归档对象（VERIFIED→篡改 CORRUPTED→删除 MISSING→verify-batch）与审计；S3 兼容归档 mock 服务（校验 SigV4 Authorization/SignedHeaders/x-amz-content-sha256、PUT/GET/篡改/还原/缺失/目标不可达 FAILED）；聊天主链路回归。
+- 全量 `pytest` **84 passed**（配本机 PG）/ 80 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过；提交 `77c68c4`。
+- 重新发布线上验证（PID 5879）：`/v1/admin/governance/report` 200（10 数据集、totalRows=14）；`cleanup` dry-run 200（全部 dry_run）；`trends?days=7` 200（7 点、9 项对比）；`export?dataset=audit&format=csv` 200 text/csv 1424 字节；`POST /snapshots` 200（datasetCount=10、totalRows=15、ARCHIVED/LOCAL、payloadHash 64 位、15246 字节）；`visualize` 200 text/html 带 CSP；`download` 15246 字节与 payloadSizeBytes 一致；`diff` 200（10 个数据集）；归档对象 verify → VERIFIED（checksum/size 均匹配）；restore-verify → VERIFIED、restoreVerified=true；stats objects=1、VERIFIED；审计 `governance.snapshot.create`=1。
+- 未完成/说明：① `s3` 真实目标环境 verify 未执行（本机无真实 S3 凭据，仅完成 mock S3 验证）；② 快照定时自动生成与清理调度循环（旧 `GovernanceSnapshotScheduler`/`DataGovernanceScheduler`）、`capacityForecast` 与保留建议自动算法需随 WP-5 落地；③ 趋势/快照中的 `hourlyCapacity` 当前为 null。
