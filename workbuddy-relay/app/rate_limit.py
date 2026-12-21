@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import threading
 import uuid
+from typing import Any
 
 from fastapi import Request
 from sqlalchemy import delete, func, select, text
@@ -18,10 +19,17 @@ WINDOW_MS = 60_000
 
 
 class RateLimiter:
-    def __init__(self, database: Database, settings: Settings, metrics: RelayMetrics) -> None:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        metrics: RelayMetrics,
+        operations: Any | None = None,
+    ) -> None:
         self.database = database
         self.settings = settings
         self.metrics = metrics
+        self.operations = operations
         self._sqlite_lock = threading.Lock()
 
     def client_ip(self, request: Request) -> str:
@@ -120,6 +128,8 @@ class RateLimiter:
         ).scalar_one()
         if int(count) >= limit:
             self.metrics.rate_limited.inc()
+            if self.operations is not None:
+                self.operations.increment("rate_limited")
             raise ApiError.rate_limited(message)
         conn.execute(
             RELAY_RATE_LIMIT_EVENTS.insert().values(

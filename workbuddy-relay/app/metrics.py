@@ -8,6 +8,14 @@ from prometheus_client import (
     generate_latest,
 )
 
+ALERT_NAMES = (
+    "queue_rejection_rate",
+    "entry_rate_limit_rate",
+    "upstream_429_rate",
+    "model_switch_rate",
+    "upstream_error_rate",
+)
+
 
 class RelayMetrics:
     def __init__(self) -> None:
@@ -56,6 +64,26 @@ class RelayMetrics:
             ["model", "result"],
             registry=self.registry,
         )
+        self.model_rate_limit_cooldown = Counter(
+            "relay_model_rate_limit_cooldown_total",
+            "Upstream 429 rate-limit cooldowns applied to models",
+            registry=self.registry,
+        )
+        self.alert_active = Gauge(
+            "relay_alert_active",
+            "In-app threshold alert state (1=active, 0=ok)",
+            ["alert"],
+            registry=self.registry,
+        )
+        self.alert_rate = Gauge(
+            "relay_alert_rate",
+            "In-app threshold alert observed rate",
+            ["alert"],
+            registry=self.registry,
+        )
+        for _name in ALERT_NAMES:
+            self.alert_active.labels(alert=_name).set(0)
+            self.alert_rate.labels(alert=_name).set(0)
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

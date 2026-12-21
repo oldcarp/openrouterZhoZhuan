@@ -73,7 +73,12 @@ def test_concurrent_migrations_are_serialized(pg_database: str) -> None:
     try:
         with database.engine.connect() as conn:
             versions = [row[0] for row in conn.execute(select(SCHEMA_MIGRATIONS.c.version))]
-        assert versions == ["0001_initial", "0002_wp1_indexes", "0003_wp1_health_probe_timestamp"]
+        assert versions == [
+            "0001_initial",
+            "0002_wp1_indexes",
+            "0003_wp1_health_probe_timestamp",
+            "0004_wp1_operations_metrics",
+        ]
         tables = set(inspect(database.engine).get_table_names())
         assert {
             "users",

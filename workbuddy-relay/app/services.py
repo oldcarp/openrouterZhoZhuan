@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .alerts import AlertEvaluator
 from .audit import ManagementAuditService
 from .auth import AuthService
 from .config import Settings
@@ -11,6 +12,7 @@ from .db import Database
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
+from .operations import OperationsService
 from .provider.openrouter import OpenRouterClient
 from .quota import QuotaService
 from .rate_limit import RateLimiter
@@ -34,3 +36,5 @@ class Services:
     upstream_gate: UpstreamRequestGate
     audit: ManagementAuditService
     maintenance: MaintenanceService
+    alerts: AlertEvaluator
+    operations: OperationsService

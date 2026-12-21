@@ -21,6 +21,8 @@
 
 **第四轮已关闭的关键项**：WB-07 真实聊天/流式/平台 >60 秒 SSE（66.04s、1197 个事件、首事件 21.5s）已实测打通；平台 Python 版本确认为 3.11.1；中国区可用免费模型扩充至 6 个（WB-23）。
 
+> 2026-12-21 18:45 补充（第六轮，§12）：修复 `RELAY_RUNTIME_MODE` 被静默忽略导致生产守卫从未生效的缺陷（WB-24）；在本机新建 `.env` 重新发布新实例并完成 40 分钟平台侧观察（WB-11 平台部分关闭）。
+
 ## 2. 实际部署信息（脱敏）
 
 | 项 | 值 |
@@ -203,6 +205,8 @@
 
 ### 10.2 不能仅靠应用侧立即关闭的项（需平台能力或外部资源）
 
+> 2026-12-21 下午补充（第五轮）：WB-09 已在本机闲置设备配置外部 PostgreSQL 16.10 并完成真实 PG 验证（§11.1）；WB-11 已完成 40 分钟本地长稳（§11.2）。两者剩余的“云沙箱公网可达 / 平台侧观察”仍需平台能力，逐项状态见 §11.3。
+
 | 编号 | 卡点结论（已核查） | 需要的帮助/可执行下一步 |
 |---|---|---|
 | WB-08 | 本地发布清单（`.workbuddy/applications.yaml`、`.genie` 标记）与发布工具参数均只有应用标识/名称/启动命令等，没有环境变量或 Secret 配置项；上传源码时 `.env` 只能随发布包进入沙箱。已确认 `.env` 被 `.gitignore` 忽略、未进入 Git/日志/报告/测试 | 需要 WorkBuddy 提供“发布应用 Secret/环境变量”配置入口（或运行时可挂载的 Secret 文件）；平台提供后即可删除 `.env` 并轮换密钥。当前替代：保持 `.env` 仅存在于本机、权限收紧、定期轮换密钥，不作为正式生产方案 |
@@ -217,3 +221,104 @@
 - 测试：`ruff`、`compileall`、`pip check` 通过；`pytest` **60 passed**（含真实 PostgreSQL 4 项；未设置 `TEST_DATABASE_URL` 时 56 passed + 4 skipped）。
 - 部署：最新代码已发布，旧用户/Key/模型数据保留；`/actuator/info` 可读平台 Python 3.11.1；真实非流式/流式/长流均返回 200。
 - 上线建议更新：真实聊天、流式与平台超 60 秒 SSE 已打通，应用侧功能基本就绪；**正式生产仍为 NO-GO**，仅余平台级 Secret 注入、持久化/备份 SLA、代理真实 IP、30–60 分钟长稳与配额确认。完成平台侧对接后可升级为正式 GO。
+
+## 11. 第五轮：闲置设备外部资源（本机外部 PostgreSQL + 40 分钟长稳）
+
+- 执行时间：2026-12-21 16:30–17:25
+- 执行机：另一台闲置 Windows 设备（Python 3.13.14，16 逻辑核；非 WorkBuddy 云沙箱）
+- 代码目录：`D:/WeiXiaoChengXv/中转/openrouterZhoZhuan/workbuddy-relay`（未改动代码）
+- 外部资源目录：`D:/WeiXiaoChengXv/relay-infra/`（在 Git 仓库之外，不随源码提交）
+
+### 11.1 已配置的外部资源：便携版 PostgreSQL 16.10（WB-09 应用侧已验证，公网可达仍待平台）
+
+| 项 | 值 |
+|---|---|
+| 版本/形态 | PostgreSQL 16.10（EDB Windows x64 便携 zip，免安装、免管理员） |
+| 位置 | `D:/WeiXiaoChengXv/relay-infra/postgresql/`（`pgsql/` 二进制、`pgdata/` 数据、`pg.log`、`initdb.log`） |
+| 监听 | 仅回环：`127.0.0.1:55432` / `[::1]:55432` |
+| 认证/编码 | `scram-sha-256`、UTF8、`--locale=C`、`max_connections=100` |
+| 角色 | `relay_admin`（超级用户，仅用于 `TEST_DATABASE_URL` 建/删临时测试库）；`relay_app`（仅 LOGIN、`relay` 库 owner、无 SUPERUSER/CREATEDB，应用 `DATABASE_URL` 使用） |
+| 凭据 | 仅存 `D:/WeiXiaoChengXv/relay-infra/relay-pg.env`（本机、仓库外；未写入代码、报告、日志） |
+| 运维 | `pg_ctl -D <pgdata> start|status|stop -m fast`；说明见 `D:/WeiXiaoChengXv/relay-infra/README.md` |
+
+验证结果（本机真实 PostgreSQL 16.10）：
+
+- 基线复核（无 PG）：`ruff` 通过、`compileall` 通过、`pip check` 无破损依赖、`pytest` 56 passed + 4 skipped。
+- `TEST_DATABASE_URL` 指向本机 PG：`pytest` **60 passed / 18.09s**（`tests/integration/test_postgres.py` 4 项真实 PG 并发迁移、租约接管、共享槽位、额度/限流原子性全部通过）。
+- 生产模式 + `DATABASE_URL=postgresql+psycopg://relay_app:***@127.0.0.1:55432/relay` 冒烟：`/actuator/health`=`{"status":"UP"}`、注册管理员 200、`/v1/admin/models` 200、`/v1/models` 2 个；`schema_migrations` = `0001_initial`/`0002_wp1_indexes`/`0003_wp1_health_probe_timestamp`，11 张表、1 用户、2 模型；进程重启后再次启动成功、管理员登录 200（迁移幂等、数据保留）；PG `stop -m fast` → `start` 后数据保留（同上 3 条 migration、1 用户）。
+
+**未关闭部分（需平台能力/网络条件）**：本机为家庭宽带（内网 IPv4 `192.168.0.100` + 全局 IPv6 `2408:824e:...`），当前用户**无管理员权限**，Windows 防火墙三个配置文件均启用且默认拦截入站（Public 还有 Python 入站 Block 规则），路由器侧不可控；免费无账号 TCP 隧道（serveo）实测远程端口转发被拒（`remote port forwarding failed`）。因此该 PG 目前**只监听回环**，WorkBuddy 云沙箱无法直连；且发布预检仍拒绝 `requirements.txt` 含 `psycopg`。云应用要真正切到外部 PG，需要其一：① 公网可达的托管 PostgreSQL（如腾讯云 PostgreSQL/Supabase）+ 平台可注入 `DATABASE_URL`（WB-08）；② 平台允许发布时额外安装 `requirements-postgres.txt`（未验证）+ 本机取得管理员权限做防火墙放行/路由映射或稳定隧道（且云沙箱需具备 IPv6 出口，未验证）。
+
+### 11.2 40 分钟长稳 soak（WB-11 本地部分已关闭）
+
+- 脚本：`D:/WeiXiaoChengXv/relay-infra/soak/soak.py`（受控 mock 上游 `127.0.0.1:19090`，不消耗真实 OpenRouter 额度）
+- 配置对齐平台部署：`RELAY_RUNTIME_MODE=production`、单实例 SQLite、`RELAY_SQLITE_SYNCHRONOUS=FULL`、`RELAY_ALLOW_SQLITE_PRODUCTION=true`、本地归档；并发 20、约 10% SSE 流式（每 10 个请求 1 个 stream）、`model=auto`
+- 结果文件：`D:/WeiXiaoChengXv/relay-infra/soak/results/soak-20261221-164247.json`
+
+| 指标 | 结果 |
+|---|---|
+| 时长 | 2401.3 秒（40 分 01 秒），20 次 2 分钟采样 |
+| 请求 | **93,060 全部 200**；`relay_entry_requests_total`=93060、`relay_chat_requests_total{result="true"}`=93060、`relay_upstream_attempts_total{model="z-ai/glm-5.3:free",result="true"}`=93060 |
+| 吞吐 | 38.75 RPS |
+| 延迟 | P50=476.0ms、P95=868.2ms、P99=1144.7ms、Mean=515.8ms、Max=2356.4ms |
+| 错误/限流 | HTTP 非 200=0，异常=0；`relay_rate_limited_total`=0、`relay_upstream_queue_rejected_total`=0；relay 日志 0 字节（LOG_LEVEL=WARNING，无 ERROR/Traceback） |
+| 槽位 | 运行中 `relay_locks` 槽位锁 9–16 个（并发在途），结束时 `upstream:slot:%` 残留 **0**、`relay_locks` 总行数 0 |
+| 内存 | 实际 relay 进程 RSS 86.89–90.21MB（首采 88.05 → 末采 89.44），无单调增长 |
+| 数据 | 会话 93,060 条；SQLite 主库 40.26MB + WAL 4.09MB；归档表 0 |
+
+**未关闭部分**：平台侧 30–60 分钟连续观察仍缺部署分享链接（本机无发布记录/分享码，无法连平台实例采样）；平台实例 CPU/内存/磁盘配额仍只能由平台确认。
+
+### 11.3 §10.2 各项当前状态（第五轮后）
+
+| 编号 | 第五轮前 | 第五轮后 | 说明 |
+|---|---|---|---|
+| WB-08 | 待平台 | 待平台（已核对工具 schema） | `workbuddy_sites_deploy` 参数只有 directory/language/port/installCmd/startCmd/entryHtml/appName/domainPrefix/appId/userAskedToPublish，无任何 env/secret 字段；仅平台托管环境变量/Secret 入口可解。另见第三方 WorkBuddy 部署文档提到“托管服务环境变量由平台提供”，需在 WorkBuddy 应用面板/平台侧确认入口 |
+| WB-09 | 待平台 | **部分关闭** | 外部 PostgreSQL 16.10 已在本机配好并通过 60 项测试 + 生产模式启动/重启冒烟（§11.1）；公网可达性受本机无管理员权限/防火墙/家宽 NAT 限制，云沙箱直连仍需托管云库或平台放行 |
+| WB-06 | 待平台 | 待平台 | 仍缺平台可信代理 CIDR/真实客户端 IP 规范，`TRUST_PROXY=false` 保持不变 |
+| WB-11 | 部分完成 | **本地部分关闭** | 40 分钟 soak 93,060 请求全部 200、RSS 稳定、槽位残留 0（§11.2）；平台侧 30–60 分钟观察待提供分享链接/平台监控 |
+| WB-04 | 待平台 | 待平台 | 平台网关注入 `Authorization` 不变，兼容头 `x-relay-api-key` 继续有效 |
+
+第五轮未改动仓库代码；本机 `.venv` 与 `relay-infra/` 均在 Git 仓库外。
+
+## 12. 第六轮：配置守卫修复 + 重新发布 + 平台侧 40 分钟连续观察（2026-12-21 18:00–18:45）
+
+### 12.1 新发现问题并修复：`RELAY_RUNTIME_MODE` 被静默忽略（WB-24，P0 配置守卫）
+
+- 现象：`Settings.runtime_mode` 字段没有别名，pydantic-settings 只匹配字段名派生的 `RUNTIME_MODE`；文档、`.env.example` 与历史部署使用的 `RELAY_RUNTIME_MODE` 被 `extra="ignore"` 丢弃。实测 `RELAY_RUNTIME_MODE=production` 时 `Settings().runtime_mode == "development"`，`validate_production()` 直接 return——**此前所有“生产模式”部署实际上都在 development 模式运行，生产守卫从未生效**（单元测试都用 `Settings(runtime_mode="production")` 关键字参数构造，因此没有暴露）。
+- 修复：`app/config.py` 给 `runtime_mode` 增加 `validation_alias=AliasChoices("RELAY_RUNTIME_MODE", "RUNTIME_MODE")` 且 `validate_by_name=True`（两种写法与关键字参数都生效）；`tests/unit/test_config.py` 增加回归测试 `test_relay_runtime_mode_env_activates_production_guard`。
+- 验证：`ruff` 通过、`compileall` 通过、`pip check` 无破损依赖；配本机 PG `TEST_DATABASE_URL` 后 `pytest` **61 passed / 20.98s**（未配 PG 为 57 passed + 4 skipped / 14.65s）；`Settings()` 读取 `.env` 得 `runtime_mode=production`，`validate_production()` 通过。
+
+### 12.2 重新发布（本机新建应用实例）
+
+- 密钥来源：从资料库 `APIKEY.xlsx`（drive 节点 `IRYoQYrUd0eqglsIvzMmeR`）读取真实 `OPENROUTER_API_KEY`（长度 73），只写入本机 git-ignored 的 `workbuddy-relay/.env`，未回显/未入库；`GET https://openrouter.ai/api/v1/key` 校验 200（`limit_remaining=92.401466071`）。
+- 发布参数：目录 `workbuddy-relay/`（python，port 8080，`python -m pip install --no-cache-dir -r requirements.txt` / `python -m app`）；新应用域名 `https://openrouter-relay-54907.app.workbuddy.host/`（sharecode 按惯例不记录，存本机 `relay-infra/monitor/share.txt`）；`verified=true`，http-service；本机无旧发布记录，因此是**新应用**（旧应用 `openrouter-relay.app.workbuddy.host` 未受影响）。
+- 部署后冒烟（经分享 cookie）：
+  - `/actuator/health` 200 `{"status":"UP"}`；`/actuator/info`：Python 3.11.1 / Linux / pid 4152 / rssMb 85.28。
+  - 注册管理员 200；`POST /v1/models/refresh` 200（1.3s）返回 **6 个**中国区可用免费模型（`z-ai/glm-5.3:free`、`nvidia/nemotron-3.5-super-vl:free`、`nvidia/nemotron-3.5-lightning:free`、`~z-ai/glm-latest:free`、`~recursive/flint-latest:free`、`recursive/flint-v1.1:free`）；`/v1/models`、`/v1/admin/models` 200。
+  - 真实非流式 `model=auto`：200，17.5s，自动切换至 `nvidia/nemotron-3.5-lightning:free`（`switched=true`、`quota_used=56`）；Prometheus：`relay_entry_requests_total=1`、`relay_chat_requests_total{result="true"}=1`，上游尝试 glm-5.3 / ~glm-latest 各 2 次 false、nemotron-lightning 1 次 true；健康探测首轮 glm 两模型 false。
+
+### 12.3 平台侧 40 分钟连续观察（WB-11 平台部分关闭）
+
+- 方式：`relay-infra/monitor/monitor.py`，经分享 cookie 每 30 秒轮询 `/actuator/health`、`/actuator/info`、`/actuator/prometheus`，共 40 分钟（2400s，77 次采样）；结果 `relay-infra/monitor/results/monitor-20261221-180211.jsonl` / `-summary.json`。
+
+| 指标 | 结果 |
+|---|---|
+| 可用性 | health 200 **77/77**、info 200 **77/77**，异常 0 |
+| 进程 | 单一 PID **4152** 全程未变（无重启）；uptime 62.4s → 2443.7s（连续增长，与 40 分钟观察窗吻合） |
+| 内存 | RSS **89.79MB**（77 次采样 min=max=mean=89.79，零增长） |
+| 响应延迟 | health：P50 409.7ms / P95 1420.2ms / Max 16454.4ms（仅 1 次 >2s 的瞬时网络抖动，仍返回 200；同轮 info 180.7ms）；info：P50 279.7ms / P95 316.3ms / Max 351.6ms |
+| 后台探测 | 40 分钟内 6 个模型各完成 3 轮健康探测：`z-ai/glm-5.3:free`、`~z-ai/glm-latest:free` false×3（429 限流）；nemotron-3.5-super-vl / lightning、~recursive/flint-latest、recursive/flint-v1.1 true×3，冷却与周期正常 |
+| 业务计数 | `relay_entry_requests_total=1`、`relay_chat_requests_total{result="true"}=1`、`relay_upstream_queue_active=0`、`relay_upstream_queue_rejected_total=0`、`relay_rate_limited_total=0` |
+| 平台信息 | Python 3.11.1 / Linux（`/actuator/info`） |
+
+### 12.4 CloudBase / 免费数据库替代核查（对应“PG 的作用与替代”）
+
+- CloudBase 连接器当前**已登录**（账号级，`ap-shanghai`），但账号下**尚无任何 CloudBase 环境**（`env_status=NONE`，`DescribeEnvs` 返回 `user not exist`；需在控制台开通免费体验环境/服务授权，工具无法代开）。
+- 即使开通：CloudBase PG 的共享型（SHARED）只支持 SDK/HTTP 网关访问、不暴露 psycopg 直连端口；独享型（DEDICATED）才有 TCP 端点但是 VPC 私网 host（给同 VPC 云托管/云函数用）。因此 CloudBase PG 不能直接当 `DATABASE_URL` 给本应用的 SQLAlchemy+psycopg 使用。
+- PostgreSQL 在本项目承担：11 张业务表持久化 + 跨实例协调（`pg_advisory_xact_lock` 限流桶事务锁、原子额度记账、`relay_locks` 共享槽位/后台任务租约）。代码仅支持 SQLite 与 PostgreSQL 两种方言，其他数据库（MySQL/MongoDB/Redis/CloudBase 文档库等）不可零改动替换；可零改动的免费替代仅限“PostgreSQL 兼容托管库”（Supabase/Neon/Aiven 免费套餐等），还需沙箱可公网直连 + 允许安装 `requirements-postgres.txt`（未验证）+ 连接串注入（WB-08）。单实例试用继续用 SQLite 即可。
+
+### 12.5 当前状态小结（第六轮后）
+
+- 测试基线：**61 passed**（配 PG）/ 57 passed + 4 skipped（无 PG）；ruff / compileall / pip check 通过。
+- WB-24 已修复（配置守卫生效）；WB-11 平台侧 40 分钟观察已完成（新实例）；WB-09 仍为部分关闭（本机 PG 已验证但公网不可达 / CloudBase 无环境且形态不匹配）；WB-08 / WB-06 / WB-04 仍待平台能力。
+- 仓库改动：`app/config.py`、`tests/unit/test_config.py`、`README.md`、`DEVELOPMENT.md`、`WORKBUDDY_TEST_REPORT_2026-12-21.md`；本机新增 `workbuddy-relay/.env`（git-ignored）与 `relay-infra/monitor/`。

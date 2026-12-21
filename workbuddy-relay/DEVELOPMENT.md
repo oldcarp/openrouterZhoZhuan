@@ -173,7 +173,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 结果：
 
 - `ruff check`：通过。
-- `pytest`：**60 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 56 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
+- `pytest`：**65 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 61 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/integration/test_wp1_operations_alerts.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
 - `compileall`：通过。
 - `pip check`：`No broken requirements found.`
 - 测试覆盖：生产配置守卫与完整失败矩阵、数据库迁移/旧库保护/0001→0002 升级、鉴权与角色、Key 哈希与吊销、登录错误、模型刷新过滤、显式/未知模型策略、能力过滤、非流式 403/429/5xx/超时切换、400/401/流中段失败处理、全候选失败 503、流式切换、无 usage 流式额度收尾分片、`/v1/models` 标准 OpenAI 信封、`x_relay`、额度递增、会话隔离、切换审计权限、凭证头优先级、伪造转发头与右向左 XFF 链解析、OpenRouter 客户端请求解析、共享租约互斥/过期接管/心跳、上游槽位拒绝与流中断释放、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却、Prometheus 指标族、`Retry-After` 解析、日志查询 Key/Bearer/Token 脱敏、SQLite 在线备份恢复，以及真实 PostgreSQL 并发迁移、租约接管、共享槽位、额度与限流并发原子性。
@@ -205,6 +205,28 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 平台真实上游链路验证通过：真实非流式 200（自动切换到 `nvidia/nemotron-3.5-lightning:free`，`switched=true`、`quota_used=88`）；真实流式 200（`[DONE]`、`x_relay`、额度）；长流实测 66.04 秒、1197 个 SSE 事件、首事件 21.50 秒、6516 字符正文，确认平台不整包缓冲且长连接可保持超过 60 秒。
 - 稳定性补充：本地 5 分钟 soak 4456 请求全部 200（14.85 RPS，P95 944ms，槽位锁残留 0，DB 2.25MB）；平台 5 分钟探针 19 次全部 200、同一 PID、RSS 稳定 89.18MB。
 - 平台侧限制确认：发布清单与工具参数无环境变量/Secret 或持久化卷配置项，WB-08/WB-09/WB-06 需平台提供对应能力。
+
+### 3.1.5 问题清单第五轮：闲置设备外部资源（2026-12-21 傍晚）
+
+- 在另一台闲置 Windows 设备（仓库外 `D:/WeiXiaoChengXv/relay-infra/`）以免安装便携版方式部署 **PostgreSQL 16.10**（仅回环 `127.0.0.1:55432`，scram-sha-256；`relay_admin` 超级用户仅用于 `TEST_DATABASE_URL`，`relay_app` 为 `relay` 库 owner、无 SUPERUSER/CREATEDB；凭据仅存 `relay-infra/relay-pg.env`）。
+- `TEST_DATABASE_URL` 指向该 PG：`pytest -q` → **60 passed**（含 4 项真实 PG 集成测试）；生产模式 + `DATABASE_URL` 指向 PG 启动冒烟通过：health UP、注册/管理接口 200、`schema_migrations` 0001→0003、11 张表，进程重启与 PG 停启后数据保留（迁移幂等）。
+- 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
+- 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
+
+### 3.1.7 第七轮：WP-1 收尾（应用内告警 / 运维事件 / 运营日指标，2026-12-21 晚）
+
+- migration `0004_wp1_operations_metrics`：新增 `operational_events`、`operational_metrics_daily` 两张表及索引（旧库原地升级、0001→0004 全链路升级测试通过）。
+- 应用内告警评估器 `app/alerts.py`（对应旧 `AlertEvaluator`）：默认 60s 周期 / 30s 初始延迟 / 300s 滑动窗口 / 最小样本 5；5 条告警 `queue_rejection_rate`、`entry_rate_limit_rate`、`upstream_429_rate`、`model_switch_rate`、`upstream_error_rate`，阈值由 `RELAY_ALERT_*` 配置；`GET /v1/admin/alerts` 返回 `last_evaluated_at` 与 5 条状态；新增 Prometheus 指标 `relay_alert_active{alert}`、`relay_alert_rate{alert}` 与 `relay_model_rate_limit_cooldown_total`，与 `ops/monitoring/alerts.yml` 规则对齐。
+- 运维事件：`POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary?days=`（eventType/status 小写 token 校验、status ∈ success/degraded/warning/failed、occurredAt 不晚于当前 5 分钟、details ≤ 16KB、按类型/状态汇总与 failureRate）。
+- 运营日指标：入口请求、限流、队列拒绝、聊天成功/失败、上游尝试/失败、切换、冷却、退避共 10 项计数在进程内累加，后台每 15s 批量落库 `operational_metrics_daily`（退出兜底 flush），`GET /v1/admin/operations/metrics?days=` 汇总并计算 6 项比率；已接入 chat 入口、限流器、队列闸门、relay 上游尝试/切换、429 冷却与退避路径。
+- 测试：`pytest` **65 passed**（配本机 PG）/ 61 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
+
+### 3.1.6 第六轮：配置守卫修复 + 重新发布 + 平台 40 分钟观察（2026-12-21 傍晚）
+
+- 修复 WB-24：`Settings.runtime_mode` 之前只匹配 `RUNTIME_MODE`，文档使用的 `RELAY_RUNTIME_MODE` 被忽略，导致生产配置守卫从未生效；现以 `AliasChoices("RELAY_RUNTIME_MODE","RUNTIME_MODE")` + `validate_by_name=True` 兼容，并补回归测试（`pytest` **61 passed** / 无 PG 57 passed + 4 skipped）。
+- 以资料库 `APIKEY.xlsx` 的真实 Key 生成 git-ignored `.env`，在 WorkBuddy 重新发布新实例（`https://openrouter-relay-54907.app.workbuddy.host/`，本机无旧发布记录故为新应用）：注册 200、模型刷新 200 返回 6 个模型、真实非流式 200（17.5s，切换到 nemotron-3.5-lightning，quota_used=56）。
+- 平台侧 40 分钟连续观察（77 次采样）：health/info 全部 200、单一 PID 4152 无重启、RSS 稳定 89.79MB、6 模型各完成 3 轮健康探测（glm 两模型 false×3，其余 true×3）。
+- CloudBase 已登录但账号无环境（`env_status=NONE`）；CloudBase PG 共享型仅 SDK/网关、独享型为 VPC 私网 TCP，不能直接作为 `DATABASE_URL`。详见测试报告 §12。
 
 ### 3.1.1 WorkBuddy 平台探测（2026-12-21）
 

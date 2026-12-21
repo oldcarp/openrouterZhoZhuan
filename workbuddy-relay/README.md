@@ -82,6 +82,8 @@ python -m app
 - `GET /v1/admin/models`、enable/disable/priority
 - `GET /v1/admin/audit`
 - `GET /v1/admin/sessions/archived`、`/stats`、`/{id}`、`/{id}/restore`、`/cleanup`
+- `GET /v1/admin/alerts`
+- `POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary`、`GET /v1/admin/operations/metrics`
 
 ## 测试与检查
 
@@ -91,7 +93,7 @@ python -m app
 .\.venv\Scripts\python.exe -m compileall -q app
 ```
 
-当前 60 项测试通过（未配置 `TEST_DATABASE_URL` 时 56 passed + 4 skipped），覆盖生产配置与启动失败矩阵、数据库迁移冲突与 0001→0003 升级（含 `0003_wp1_health_probe_timestamp`）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
+当前 65 项测试通过（未配置 `TEST_DATABASE_URL` 时 61 passed + 4 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0004 升级、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账（含 `0003_wp1_health_probe_timestamp`）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
 
 SQLite 容量相关：默认 `RELAY_SQLITE_SYNCHRONOUS=FULL`；高并发场景可设为 `NORMAL`（WAL 模式下实测吞吐约提升 2.8 倍，极端断电可能丢失最后事务）。备份恢复脚本：`python scripts/backup_sqlite.py --source data/relay.db --output-dir backups`，恢复前须停止服务并追加 `--yes`：`python scripts/restore_sqlite.py --backup <file> --target data/relay.db --yes`。
 

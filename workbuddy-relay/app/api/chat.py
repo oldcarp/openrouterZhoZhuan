@@ -31,6 +31,7 @@ async def chat_completions(
     payload: dict = Body(...),
 ):
     services.metrics.entry_requests.inc()
+    services.operations.increment("entry_requests")
     if payload.get("stream") is True:
         result = await services.relay.start_stream(payload, identity)
         return ManagedStreamingResponse(

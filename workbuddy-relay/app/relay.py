@@ -59,6 +59,7 @@ class RelayService:
         metrics: RelayMetrics,
         provider: OpenRouterClient | Any,
         upstream_gate: UpstreamRequestGate,
+        operations: Any | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -68,6 +69,15 @@ class RelayService:
         self.metrics = metrics
         self.provider = provider
         self.upstream_gate = upstream_gate
+        self.operations = operations
+
+    def _op(self, metric: str) -> None:
+        if self.operations is not None:
+            self.operations.increment(metric)
+
+    def _note_cooldown(self) -> None:
+        self.metrics.model_rate_limit_cooldown.inc()
+        self._op("cooldowns")
 
     async def chat_non_stream(self, payload: dict[str, Any], identity: Identity) -> dict[str, Any]:
         try:
@@ -85,6 +95,7 @@ class RelayService:
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
+                        self._op("upstream_attempts")
                         self.models.clear_rate_limit(model["id"])
                         if len(attempts) > 1 and last_error is not None:
                             self._record_switch(attempts[0], model, prepared, identity, last_error)
@@ -96,21 +107,27 @@ class RelayService:
                             switched=len(attempts) > 1,
                         )
                         self.metrics.chat_requests.labels(result="true").inc()
+                        self._op("chat_requests")
                         return result
                     except UpstreamError as exc:
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="false"
                         ).inc()
+                        self._op("upstream_attempts")
+                        self._op("upstream_failures")
                         if exc.status_code == 429 and rate_limit_retries == 0:
                             rate_limit_retries += 1
                             actual_backoff = self._rate_limit_backoff_ms(exc)
+                            self._note_cooldown()
                             self.models.mark_rate_limited(
                                 model["id"], utc_now_ms() + actual_backoff
                             )
                             if actual_backoff > 0:
+                                self._op("backoffs")
                                 await asyncio.sleep(actual_backoff / 1000)
                             continue
                         if exc.status_code == 429:
+                            self._note_cooldown()
                             self.models.mark_rate_limited(
                                 model["id"],
                                 utc_now_ms() + self._rate_limit_backoff_ms(exc),
@@ -127,6 +144,8 @@ class RelayService:
             raise ApiError.unavailable("全部候选免费模型均不可用")
         except ApiError:
             self.metrics.chat_requests.labels(result="false").inc()
+            self._op("chat_requests")
+            self._op("chat_failures")
             raise
 
     async def start_stream(self, payload: dict[str, Any], identity: Identity) -> StreamResult:
@@ -153,6 +172,7 @@ class RelayService:
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
+                        self._op("upstream_attempts")
                         self.models.clear_rate_limit(model["id"])
                         if len(attempts) > 1 and last_error is not None:
                             self._record_switch(attempts[0], model, prepared, identity, last_error)
@@ -174,16 +194,21 @@ class RelayService:
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="false"
                         ).inc()
+                        self._op("upstream_attempts")
+                        self._op("upstream_failures")
                         if exc.status_code == 429 and rate_limit_retries == 0:
                             rate_limit_retries += 1
                             actual_backoff = self._rate_limit_backoff_ms(exc)
+                            self._note_cooldown()
                             self.models.mark_rate_limited(
                                 model["id"], utc_now_ms() + actual_backoff
                             )
                             if actual_backoff > 0:
+                                self._op("backoffs")
                                 await asyncio.sleep(actual_backoff / 1000)
                             continue
                         if exc.status_code == 429:
+                            self._note_cooldown()
                             self.models.mark_rate_limited(
                                 model["id"],
                                 utc_now_ms() + self._rate_limit_backoff_ms(exc),
@@ -206,6 +231,8 @@ class RelayService:
             raise ApiError.unavailable("全部候选免费模型均不可用")
         except ApiError:
             self.metrics.chat_requests.labels(result="false").inc()
+            self._op("chat_requests")
+            self._op("chat_failures")
             raise
 
     async def stream_events(self, result: StreamResult, identity: Identity) -> Any:
@@ -299,13 +326,18 @@ class RelayService:
             )
             completed = True
             self.metrics.chat_requests.labels(result="true").inc()
+            self._op("chat_requests")
             yield "data: [DONE]\n\n"
         except asyncio.CancelledError:
             self.metrics.chat_requests.labels(result="false").inc()
+            self._op("chat_requests")
+            self._op("chat_failures")
             raise
         except Exception:
             logger.exception("streaming response failed after first chunk")
             self.metrics.chat_requests.labels(result="false").inc()
+            self._op("chat_requests")
+            self._op("chat_failures")
             if not completed:
                 try:
                     yield "data: [DONE]\n\n"
@@ -486,6 +518,7 @@ class RelayService:
         self.metrics.model_switches.labels(
             from_model=from_model["id"], to_model=to_model["id"]
         ).inc()
+        self._op("switches")
 
     def list_switches(self, identity: Identity) -> list[dict[str, Any]]:
         query = select(MODEL_SWITCHES)

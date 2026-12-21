@@ -4,7 +4,7 @@ import ipaddress
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,11 +18,17 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        validate_by_name=True,
     )
 
     version: str = "0.1.0"
     port: int = Field(default=8080, ge=1, le=65535)
-    runtime_mode: Literal["development", "production", "test"] = "development"
+    # 文档/部署一直使用 RELAY_RUNTIME_MODE；字段名 runtime_mode 默认只会匹配 RUNTIME_MODE。
+    # 用 AliasChoices 同时兼容两种写法，避免生产模式守卫被静默跳过。
+    runtime_mode: Literal["development", "production", "test"] = Field(
+        default="development",
+        validation_alias=AliasChoices("RELAY_RUNTIME_MODE", "RUNTIME_MODE"),
+    )
 
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -73,6 +79,20 @@ class Settings(BaseSettings):
     relay_health_probe_interval_seconds: int = Field(default=300, ge=1)
     relay_health_probe_initial_delay_seconds: int = Field(default=60, ge=0)
     relay_health_probe_cooldown_seconds: int = Field(default=900, ge=0)
+
+    # WP-1 应用内告警评估器（对应旧 relay.alert.*）
+    relay_alert_enabled: bool = True
+    relay_alert_evaluation_interval_seconds: int = Field(default=60, ge=1)
+    relay_alert_window_seconds: int = Field(default=300, ge=1)
+    relay_alert_initial_delay_seconds: int = Field(default=30, ge=0)
+    relay_alert_minimum_samples: int = Field(default=5, ge=1)
+    relay_alert_queue_rejection_rate: float = Field(default=0.05, ge=0.0, le=1.0)
+    relay_alert_entry_rate_limit_rate: float = Field(default=0.10, ge=0.0, le=1.0)
+    relay_alert_upstream_429_rate: float = Field(default=0.05, ge=0.0, le=1.0)
+    relay_alert_switch_rate: float = Field(default=0.50, ge=0.0, le=1.0)
+    relay_alert_upstream_error_rate: float = Field(default=0.05, ge=0.0, le=1.0)
+    # 运营日指标内存缓冲落库周期
+    relay_operational_metrics_flush_interval_seconds: int = Field(default=15, ge=1)
 
     business_timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False

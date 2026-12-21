@@ -154,3 +154,21 @@ def test_port_rejects_invalid_values() -> None:
         Settings(port=0)
     with pytest.raises(ValidationError):
         Settings(port=70000)
+
+
+def test_relay_runtime_mode_env_activates_production_guard(monkeypatch, tmp_path) -> None:
+    """回归：RELAY_RUNTIME_MODE 曾被忽略（字段名只匹配 RUNTIME_MODE），导致生产守卫被跳过。"""
+    monkeypatch.setenv("RELAY_RUNTIME_MODE", "production")
+    settings = Settings(
+        _env_file=None,
+        openrouter_api_key="",
+        relay_admin_username="admin",
+        data_dir=tmp_path,
+    )
+    assert settings.runtime_mode == "production"
+    with pytest.raises(ConfigurationError, match="OPENROUTER_API_KEY"):
+        settings.validate_production()
+
+    monkeypatch.delenv("RELAY_RUNTIME_MODE")
+    monkeypatch.setenv("RUNTIME_MODE", "production")
+    assert Settings(_env_file=None).runtime_mode == "production"

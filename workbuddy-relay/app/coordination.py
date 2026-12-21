@@ -8,6 +8,7 @@ import random
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -193,12 +194,14 @@ class UpstreamRequestGate:
         max_concurrency: int,
         slot_lease_ms: int,
         wait_ms: int,
+        operations: Any | None = None,
     ) -> None:
         self.locks = locks
         self.metrics = metrics
         self.max_concurrency = max(1, max_concurrency)
         self.slot_lease_ms = max(1000, slot_lease_ms)
         self.wait_ms = max(0, wait_ms)
+        self.operations = operations
 
     async def acquire(self) -> GateLease:
         loop = asyncio.get_running_loop()
@@ -219,5 +222,7 @@ class UpstreamRequestGate:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 self.metrics.upstream_queue_rejected.inc()
+                if self.operations is not None:
+                    self.operations.increment("queue_rejected")
                 raise ApiError.unavailable("上游并发队列已满，请稍后重试")
             await asyncio.sleep(min(0.025, remaining))

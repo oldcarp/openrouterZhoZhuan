@@ -3,7 +3,14 @@ from __future__ import annotations
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection
 
-from .db import ARCHIVED_SESSIONS, MANAGEMENT_AUDIT, METADATA, RELAY_LOCKS
+from .db import (
+    ARCHIVED_SESSIONS,
+    MANAGEMENT_AUDIT,
+    METADATA,
+    OPERATIONAL_EVENTS,
+    OPERATIONAL_METRICS_DAILY,
+    RELAY_LOCKS,
+)
 
 
 def migration_0001_initial(conn: Connection) -> None:
@@ -22,8 +29,16 @@ def migration_0003_wp1_health_probe_timestamp(conn: Connection) -> None:
         conn.execute(text("ALTER TABLE models ADD COLUMN last_probed_at BIGINT"))
 
 
+def migration_0004_wp1_operations_metrics(conn: Connection) -> None:
+    for table in (OPERATIONAL_EVENTS, OPERATIONAL_METRICS_DAILY):
+        table.create(bind=conn, checkfirst=True)
+        for index in table.indexes:
+            index.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS = [
     ("0001_initial", migration_0001_initial),
     ("0002_wp1_indexes", migration_0002_wp1_indexes),
     ("0003_wp1_health_probe_timestamp", migration_0003_wp1_health_probe_timestamp),
+    ("0004_wp1_operations_metrics", migration_0004_wp1_operations_metrics),
 ]

@@ -15,7 +15,12 @@ def test_fresh_database_migrates_and_records_version(tmp_path) -> None:
     assert {"schema_migrations", "users", "api_keys", "models", "sessions"}.issubset(tables)
     with database.engine.connect() as conn:
         versions = [row[0] for row in conn.exec_driver_sql("select version from schema_migrations")]
-    assert versions == ["0001_initial", "0002_wp1_indexes", "0003_wp1_health_probe_timestamp"]
+    assert versions == [
+        "0001_initial",
+        "0002_wp1_indexes",
+        "0003_wp1_health_probe_timestamp",
+        "0004_wp1_operations_metrics",
+    ]
     database.dispose()
 
 

@@ -207,6 +207,39 @@ RELAY_RATE_LIMIT_EVENTS = Table(
     Index("idx_relay_rate_limit_bucket_time", "bucket_key", "event_time"),
 )
 
+OPERATIONAL_EVENTS = Table(
+    "operational_events",
+    METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("event_type", String(32), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("source", String(128), nullable=True),
+    Column("details_json", Text, nullable=False, default="{}"),
+    Column("occurred_at", BigInteger, nullable=False),
+    Column("recorded_at", BigInteger, nullable=False),
+    Index("idx_operational_events_time", "occurred_at"),
+    Index("idx_operational_events_type_time", "event_type", "occurred_at"),
+)
+
+OPERATIONAL_METRICS_DAILY = Table(
+    "operational_metrics_daily",
+    METADATA,
+    Column("id", String(128), primary_key=True),
+    Column("date", String(10), nullable=False, unique=True),
+    Column("entry_requests", BigInteger, nullable=False, default=0),
+    Column("rate_limited", BigInteger, nullable=False, default=0),
+    Column("queue_rejected", BigInteger, nullable=False, default=0),
+    Column("chat_requests", BigInteger, nullable=False, default=0),
+    Column("chat_failures", BigInteger, nullable=False, default=0),
+    Column("upstream_attempts", BigInteger, nullable=False, default=0),
+    Column("upstream_failures", BigInteger, nullable=False, default=0),
+    Column("switches", BigInteger, nullable=False, default=0),
+    Column("cooldowns", BigInteger, nullable=False, default=0),
+    Column("backoffs", BigInteger, nullable=False, default=0),
+    Column("last_updated_at", BigInteger, nullable=False),
+    Index("idx_operational_metrics_date", "date"),
+)
+
 LEGACY_TABLES = {
     "users",
     "api_keys",

@@ -8,7 +8,19 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from .api import admin, admin_audit, admin_sessions, auth, chat, health, models, sessions, switches
+from .alerts import AlertEvaluator
+from .api import (
+    admin,
+    admin_audit,
+    admin_operations,
+    admin_sessions,
+    auth,
+    chat,
+    health,
+    models,
+    sessions,
+    switches,
+)
 from .audit import ManagementAuditService
 from .auth import AuthService
 from .config import Settings
@@ -19,6 +31,7 @@ from .logging_config import configure_logging
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
+from .operations import OperationsService
 from .provider.openrouter import OpenRouterClient
 from .quota import QuotaService
 from .rate_limit import RateLimiter
@@ -47,6 +60,8 @@ def create_app(
     provider_client = provider or OpenRouterClient(settings)
     quota_service = QuotaService(database, settings)
     metrics = RelayMetrics()
+    alert_evaluator = AlertEvaluator(metrics, settings)
+    operations_service = OperationsService(database, settings)
     locks = LeaseLockManager(database)
     upstream_gate = UpstreamRequestGate(
         locks=locks,
@@ -54,9 +69,10 @@ def create_app(
         max_concurrency=settings.relay_upstream_max_concurrency,
         slot_lease_ms=settings.relay_upstream_slot_lease_ms,
         wait_ms=settings.relay_upstream_queue_wait_ms,
+        operations=operations_service,
     )
     audit_service = ManagementAuditService(database)
-    rate_limiter = RateLimiter(database, settings, metrics)
+    rate_limiter = RateLimiter(database, settings, metrics, operations=operations_service)
     session_service = SessionService(database, settings)
     maintenance_service = MaintenanceService(
         settings=settings,
@@ -74,6 +90,7 @@ def create_app(
         metrics=metrics,
         provider=provider_client,
         upstream_gate=upstream_gate,
+        operations=operations_service,
     )
     services = Services(
         settings=settings,
@@ -90,6 +107,8 @@ def create_app(
         upstream_gate=upstream_gate,
         audit=audit_service,
         maintenance=maintenance_service,
+        alerts=alert_evaluator,
+        operations=operations_service,
     )
 
     @asynccontextmanager
@@ -110,6 +129,9 @@ def create_app(
                 background_tasks.append(asyncio.create_task(_health_probe_loop(services)))
             if settings.relay_session_cleanup_enabled:
                 background_tasks.append(asyncio.create_task(_session_maintenance_loop(services)))
+            if settings.relay_alert_enabled:
+                background_tasks.append(asyncio.create_task(_alert_loop(services)))
+            background_tasks.append(asyncio.create_task(_operations_flush_loop(services)))
         try:
             yield
         finally:
@@ -118,6 +140,8 @@ def create_app(
             for task in background_tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            with contextlib.suppress(Exception):
+                services.operations.flush()
             if hasattr(provider_client, "aclose"):
                 await provider_client.aclose()
             database.dispose()
@@ -138,6 +162,7 @@ def create_app(
     app.include_router(admin.router)
     app.include_router(admin_audit.router)
     app.include_router(admin_sessions.router)
+    app.include_router(admin_operations.router)
     return app
 
 
@@ -169,3 +194,22 @@ async def _session_maintenance_loop(services: Services) -> None:
         except Exception:
             logger.exception("scheduled session maintenance failed")
         await asyncio.sleep(services.settings.relay_session_cleanup_interval_seconds)
+
+
+async def _alert_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_alert_initial_delay_seconds)
+    while True:
+        try:
+            services.alerts.evaluate_now()
+        except Exception:
+            logger.exception("scheduled alert evaluation failed")
+        await asyncio.sleep(services.settings.relay_alert_evaluation_interval_seconds)
+
+
+async def _operations_flush_loop(services: Services) -> None:
+    while True:
+        await asyncio.sleep(services.settings.relay_operational_metrics_flush_interval_seconds)
+        try:
+            services.operations.flush()
+        except Exception:
+            logger.exception("scheduled operational metrics flush failed")

@@ -637,11 +637,18 @@ def test_fresh_database_contains_all_required_tables(tmp_path) -> None:
         "management_audit",
         "relay_locks",
         "relay_rate_limit_events",
+        "operational_events",
+        "operational_metrics_daily",
     }
     assert expected.issubset(tables)
     with database.engine.connect() as conn:
         versions = [row[0] for row in conn.execute(select(SCHEMA_MIGRATIONS.c.version))]
-    assert versions == ["0001_initial", "0002_wp1_indexes", "0003_wp1_health_probe_timestamp"]
+    assert versions == [
+        "0001_initial",
+        "0002_wp1_indexes",
+        "0003_wp1_health_probe_timestamp",
+        "0004_wp1_operations_metrics",
+    ]
     database.dispose()
 
 
@@ -682,7 +689,12 @@ def test_old_0001_database_upgrades_indexes_without_data_loss(tmp_path) -> None:
     with database.engine.connect() as conn:
         versions = [row[0] for row in conn.execute(select(SCHEMA_MIGRATIONS.c.version))]
         username = conn.execute(text("SELECT username FROM users WHERE id='u1'")).scalar_one()
-    assert versions == ["0001_initial", "0002_wp1_indexes", "0003_wp1_health_probe_timestamp"]
+    assert versions == [
+        "0001_initial",
+        "0002_wp1_indexes",
+        "0003_wp1_health_probe_timestamp",
+        "0004_wp1_operations_metrics",
+    ]
     assert username == "legacy"
     index_names = {
         index["name"] for index in inspect(database.engine).get_indexes("management_audit")
