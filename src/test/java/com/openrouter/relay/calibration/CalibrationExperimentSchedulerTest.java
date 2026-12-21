@@ -5,6 +5,7 @@ import com.openrouter.relay.config.RelayProperties;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -38,5 +39,30 @@ class CalibrationExperimentSchedulerTest {
 
         verify(auditService).record(isNull(), eq("calibration_experiment.auto_rollback"),
                 eq("CALIBRATION_EXPERIMENT"), eq("exp-1"), any());
+    }
+
+    @Test
+    void startsDuePlansAndAuditsOnlyStartedOrFailedOutcomes() {
+        CalibrationExperimentPlanService planService = mock(CalibrationExperimentPlanService.class);
+        CalibrationExperimentScheduler planScheduler =
+                new CalibrationExperimentScheduler(service, properties, null, auditService, planService);
+        when(service.evaluateRunning()).thenReturn(Optional.empty());
+        when(planService.runDue()).thenReturn(List.of(
+                new CalibrationExperimentPlanService.PlanRunResult(
+                        "plan-1", "STARTED", "exp-2", "RUNNING", null),
+                new CalibrationExperimentPlanService.PlanRunResult(
+                        "plan-2", "DEFERRED", null, "PENDING", "已有运行中的校准实验"),
+                new CalibrationExperimentPlanService.PlanRunResult(
+                        "plan-3", "FAILED", null, "FAILED", "目标调度规则已停用")));
+
+        planScheduler.scheduledEvaluate();
+
+        verify(planService).syncRunningPlans();
+        verify(auditService).record(isNull(), eq("calibration_plan.auto_start"),
+                eq("CALIBRATION_PLAN"), eq("plan-1"), any());
+        verify(auditService).record(isNull(), eq("calibration_plan.auto_start_failed"),
+                eq("CALIBRATION_PLAN"), eq("plan-3"), any());
+        verify(auditService, org.mockito.Mockito.never()).record(isNull(),
+                eq("calibration_plan.auto_start"), eq("CALIBRATION_PLAN"), eq("plan-2"), any());
     }
 }

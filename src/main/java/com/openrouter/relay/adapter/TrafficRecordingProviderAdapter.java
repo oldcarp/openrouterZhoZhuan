@@ -5,8 +5,10 @@ import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.ChatResponse;
 import com.openrouter.relay.model.ModelInfo;
+import com.openrouter.relay.model.Usage;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.traffic.ModelTrafficRecorder;
+import com.openrouter.relay.traffic.ModelUsageCostCalculator;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
@@ -39,7 +41,7 @@ public class TrafficRecordingProviderAdapter implements ProviderAdapter {
         long started = System.nanoTime();
         try {
             ChatResponse response = delegate.chat(model, request);
-            record(model, request, true, started, null);
+            record(model, request, true, started, null, response);
             return response;
         } catch (RuntimeException exception) {
             record(model, request, false, started, exception);
@@ -75,6 +77,11 @@ public class TrafficRecordingProviderAdapter implements ProviderAdapter {
     }
 
     private void record(ModelInfo model, ChatRequest request, boolean success, long startedNanos, Throwable error) {
+        record(model, request, success, startedNanos, error, null);
+    }
+
+    private void record(ModelInfo model, ChatRequest request, boolean success, long startedNanos,
+                        Throwable error, ChatResponse response) {
         if (model == null || model.getId() == null) {
             return;
         }
@@ -94,8 +101,23 @@ public class TrafficRecordingProviderAdapter implements ProviderAdapter {
             errorCode = error instanceof IOException ? "io_error" : error.getClass().getSimpleName();
         }
         try {
-            trafficRecorder.recordAttempt(model.getId(), success, latencyMillis, errorCode, upstreamStatus,
-                    pool(model), requestType(request));
+            String pool = pool(model);
+            String requestType = requestType(request);
+            Usage usage = response == null ? null : response.getUsage();
+            long promptTokens = usage == null ? 0L : ModelUsageCostCalculator.normalizedTokens(usage.getPromptTokens());
+            long completionTokens = usage == null ? 0L : ModelUsageCostCalculator.normalizedTokens(usage.getCompletionTokens());
+            long totalTokens = usage == null ? 0L : ModelUsageCostCalculator.totalTokens(
+                    promptTokens, completionTokens, ModelUsageCostCalculator.normalizedTokens(usage.getTotalTokens()));
+            if (success && ModelUsageCostCalculator.hasUsage(promptTokens, completionTokens, totalTokens)) {
+                double costUsd = ModelUsageCostCalculator.estimatedCostUsd(
+                        model, promptTokens, completionTokens);
+                trafficRecorder.recordAttemptWithUsage(model.getId(), true, latencyMillis,
+                        errorCode, upstreamStatus, pool, requestType,
+                        promptTokens, completionTokens, totalTokens, costUsd);
+            } else {
+                trafficRecorder.recordAttempt(model.getId(), success, latencyMillis, errorCode, upstreamStatus,
+                        pool, requestType);
+            }
         } catch (RuntimeException ignored) {
             // 流量统计是旁路能力，不能影响业务请求或掩盖原始异常。
         }

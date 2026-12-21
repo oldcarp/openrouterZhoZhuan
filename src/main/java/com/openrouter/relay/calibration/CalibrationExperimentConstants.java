@@ -5,6 +5,7 @@ public final class CalibrationExperimentConstants {
     public static final String MODE_CANARY = "CANARY";
     public static final String MODE_OBSERVATION = "OBSERVATION";
 
+    public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_RUNNING = "RUNNING";
     public static final String STATUS_COMPLETED = "COMPLETED";
     public static final String STATUS_ROLLED_BACK = "ROLLED_BACK";

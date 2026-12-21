@@ -51,6 +51,30 @@ public class CalibrationExperimentEntity {
     @Column(name = "min_samples", nullable = false)
     private int minSamples;
 
+    @Column(name = "plan_id", length = 64)
+    private String planId;
+
+    @Column(name = "stop_on_active_alert")
+    private Boolean stopOnActiveAlert;
+
+    @Column(name = "stop_when_min_samples_reached")
+    private Boolean stopWhenMinSamplesReached;
+
+    @Column(name = "max_failure_rate_increase")
+    private Double maxFailureRateIncrease;
+
+    @Column(name = "max_rate_limit_rate_increase")
+    private Double maxRateLimitRateIncrease;
+
+    @Column(name = "max_absolute_failure_rate")
+    private Double maxAbsoluteFailureRate;
+
+    @Column(name = "max_absolute_rate_limit_rate")
+    private Double maxAbsoluteRateLimitRate;
+
+    @Column(name = "max_latency_increase_ratio")
+    private Double maxLatencyIncreaseRatio;
+
     @Column(nullable = false, length = 32)
     private String status;
 

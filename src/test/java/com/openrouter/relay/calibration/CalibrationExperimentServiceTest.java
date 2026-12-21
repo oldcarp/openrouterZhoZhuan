@@ -251,6 +251,87 @@ class CalibrationExperimentServiceTest {
         verifyNoInteractions(ruleService);
     }
 
+    @Test
+    void completesEarlyWhenMinimumSamplesStopConditionIsEnabled() {
+        when(ruleService.getFresh("traffic_performance"))
+                .thenReturn(config(1.0D, null, 0, false, null));
+        CalibrationExperimentSpec spec = new CalibrationExperimentSpec(
+                MODE_CANARY, "scheduling.traffic_performance.weight", 1.5D, 10, 60, 5,
+                "early stop", true, true, null, null, null, null, null);
+        CalibrationExperimentReport started = service.start(spec, "admin");
+        CalibrationExperimentEntity entity = stored.get(started.id());
+        stubAppliedRule(entity);
+        when(observationService.metrics(started.id())).thenReturn(new CalibrationExperimentMetrics(
+                variant("CONTROL", 5, 5, 0, 0, 500),
+                variant("TREATMENT", 5, 5, 0, 0, 600), null));
+
+        CalibrationExperimentEvaluation evaluation = service.evaluate(started.id());
+
+        assertThat(evaluation.changed()).isTrue();
+        assertThat(evaluation.report().status()).isEqualTo("COMPLETED");
+        assertThat(evaluation.report().outcome()).isEqualTo("candidate_eligible_for_review");
+        assertThat(evaluation.report().decisionReason()).isEqualTo("target_samples_reached");
+        assertThat(evaluation.report().stopWhenMinSamplesReached()).isTrue();
+        verify(ruleService).reset("traffic_performance");
+    }
+
+    @Test
+    void honorsPerExperimentGuardrailOverridesAndAlertOptOut() {
+        when(ruleService.getFresh("traffic_performance"))
+                .thenReturn(config(1.0D, null, 0, false, null));
+        CalibrationExperimentSpec spec = new CalibrationExperimentSpec(
+                MODE_CANARY, "scheduling.traffic_performance.weight", 1.5D, 10, 60, 5,
+                "relaxed", false, false, 0.30D, 0.10D, 0.30D, 0.20D, 2.0D);
+        CalibrationExperimentReport started = service.start(spec, "admin");
+        CalibrationExperimentEntity entity = stored.get(started.id());
+        stubAppliedRule(entity);
+        when(alertEvaluator.statuses()).thenReturn(List.of(
+                new AlertEvaluator.AlertStatus("upstream_error_rate", true, 0.2D, 0.05D, 2, 10, 10, 1L)));
+        when(observationService.metrics(started.id())).thenReturn(new CalibrationExperimentMetrics(
+                variant("CONTROL", 5, 5, 0, 0, 500),
+                variant("TREATMENT", 5, 4, 1, 0, 900), null));
+
+        CalibrationExperimentEvaluation evaluation = service.evaluate(started.id());
+
+        assertThat(evaluation.changed()).isFalse();
+        assertThat(evaluation.report().status()).isEqualTo("RUNNING");
+        assertThat(evaluation.report().stopOnActiveAlert()).isFalse();
+        assertThat(evaluation.report().guardrails().maxAbsoluteFailureRate()).isEqualTo(0.30D);
+        assertThat(evaluation.report().guardrails().maxLatencyIncreaseRatio()).isEqualTo(2.0D);
+    }
+
+    @Test
+    void rollsBackWhenPerExperimentOverrideIsTighterThanTreatmentFailure() {
+        when(ruleService.getFresh("traffic_performance"))
+                .thenReturn(config(1.0D, null, 0, false, null));
+        CalibrationExperimentSpec spec = new CalibrationExperimentSpec(
+                MODE_CANARY, "scheduling.traffic_performance.weight", 1.5D, 10, 60, 5,
+                "strict", null, null, null, null, 0.10D, null, null);
+        CalibrationExperimentReport started = service.start(spec, "admin");
+        CalibrationExperimentEntity entity = stored.get(started.id());
+        stubAppliedRule(entity);
+        when(observationService.metrics(started.id())).thenReturn(new CalibrationExperimentMetrics(
+                variant("CONTROL", 5, 5, 0, 0, 500),
+                variant("TREATMENT", 5, 4, 1, 0, 500), null));
+
+        CalibrationExperimentEvaluation evaluation = service.evaluate(started.id());
+
+        assertThat(evaluation.report().status()).isEqualTo("ROLLED_BACK");
+        assertThat(evaluation.report().decisionReason()).contains("treatment_failure_rate_guardrail");
+    }
+
+    @Test
+    void rejectsInvalidPerExperimentGuardrailThreshold() {
+        CalibrationExperimentSpec spec = new CalibrationExperimentSpec(
+                MODE_CANARY, "scheduling.traffic_performance.weight", 1.5D, 10, 60, 5,
+                "invalid", null, null, null, null, 1.5D, null, null);
+
+        assertThatThrownBy(() -> service.start(spec, "admin"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("maxAbsoluteFailureRate")
+                .satisfies(error -> assertThat(((ApiException) error).getStatus().value()).isEqualTo(400));
+    }
+
     private void stubAppliedRule(CalibrationExperimentEntity entity) {
         when(ruleService.getFresh(entity.getTargetRule())).thenReturn(config(
                 entity.getAppliedBaseWeight(), entity.getAppliedCanaryWeight(),

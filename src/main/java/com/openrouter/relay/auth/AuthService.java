@@ -90,6 +90,56 @@ public class AuthService {
         return issueKey(user, name, expiresAt, normalizedRateLimit);
     }
 
+    /**
+     * 为首次运行向导生成的本地兼容令牌建立稳定用户与 API Key，重启后按同一令牌复用。
+     */
+    @Transactional
+    public ApiKeyEntity ensureStaticKey(String username, String rawToken, String name) {
+        if (rawToken == null || rawToken.isBlank()) {
+            throw ApiException.badRequest("本地兼容令牌不能为空");
+        }
+        String plainKey = rawToken.trim();
+        if (plainKey.startsWith("Bearer ")) {
+            plainKey = plainKey.substring(7).trim();
+        }
+        String keyHash = hash(plainKey);
+        Optional<ApiKeyEntity> existingKey = apiKeyRepository.findByKeyHash(keyHash);
+        if (existingKey.isPresent()) {
+            ApiKeyEntity key = existingKey.get();
+            if (!key.isEnabled()) {
+                key.setEnabled(true);
+                apiKeyRepository.save(key);
+            }
+            return key;
+        }
+        String normalizedUsername = username == null || username.isBlank()
+                ? "local-compat" : username.trim();
+        UserEntity user = userRepository.findByUsernameIgnoreCase(normalizedUsername)
+                .orElseGet(() -> {
+                    UserEntity created = new UserEntity();
+                    created.setId(randomId());
+                    created.setUsername(normalizedUsername);
+                    created.setEmail(normalizedUsername + "@local.invalid");
+                    created.setPasswordHash(passwordEncoder.encode(randomToken(32)));
+                    created.setRole("USER");
+                    created.setTenantId("default");
+                    created.setCreatedAt(LocalDateTime.now());
+                    return userRepository.save(created);
+                });
+        ApiKeyEntity apiKey = new ApiKeyEntity();
+        apiKey.setId(randomId());
+        apiKey.setKeyHash(keyHash);
+        apiKey.setPrefix(plainKey.substring(0, Math.min(16, plainKey.length())));
+        apiKey.setUserId(user.getId());
+        apiKey.setName(name == null || name.isBlank() ? "本地客户端兼容令牌" : name.trim());
+        apiKey.setEnabled(true);
+        apiKey.setMonthlyQuota(0);
+        apiKey.setUsedQuota(0);
+        apiKey.setRateLimitRpm(0);
+        apiKey.setCreatedAt(LocalDateTime.now());
+        return apiKeyRepository.save(apiKey);
+    }
+
     public AuthenticatedKey authenticate(String bearerKey) {
         if (bearerKey == null || bearerKey.isBlank()) {
             throw ApiException.unauthorized("缺少 API Key");

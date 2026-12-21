@@ -35,6 +35,11 @@ class PrometheusEndpointIntegrationTest {
     void exposesPrometheusMetricsWithGatewayAndAlertCounters() {
         relayMetrics.recordEntryRequest();
         relayMetrics.recordUpstreamAttempt("model-test", false);
+        relayMetrics.recordCalibrationExperimentStarted("exp-prom", "CANARY");
+        relayMetrics.recordCalibrationExperimentAttempt("exp-prom", "CONTROL", true, 120L, false);
+        relayMetrics.recordCalibrationExperimentPlan("create", "PENDING");
+        relayMetrics.recordCalibrationExperimentTransition("exp-prom", "CANARY", "COMPLETED",
+                "candidate_eligible_for_review", "complete");
 
         ResponseEntity<String> response = restTemplate.getForEntity(
                 "http://127.0.0.1:" + port + "/actuator/prometheus", String.class);
@@ -43,7 +48,11 @@ class PrometheusEndpointIntegrationTest {
         assertThat(response.getBody())
                 .contains("relay_entry_requests_total")
                 .contains("relay_upstream_attempts_total")
-                .contains("relay_alert_active");
+                .contains("relay_alert_active")
+                .contains("relay_calibration_experiment_running")
+                .contains("relay_calibration_experiment_attempts_total")
+                .contains("relay_calibration_experiment_transitions_total")
+                .contains("relay_calibration_experiment_plan_events_total");
     }
 
     @Test

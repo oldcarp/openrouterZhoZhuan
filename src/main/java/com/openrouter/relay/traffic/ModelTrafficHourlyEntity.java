@@ -63,6 +63,51 @@ public class ModelTrafficHourlyEntity {
     @Column(name = "max_latency_millis", nullable = false)
     private long maxLatencyMillis;
 
+    @Column(name = "prompt_tokens")
+    private Long promptTokens;
+
+    @Column(name = "completion_tokens")
+    private Long completionTokens;
+
+    @Column(name = "total_tokens")
+    private Long totalTokens;
+
+    @Column(name = "usage_samples")
+    private Long usageSamples;
+
+    @Column(name = "total_cost_usd")
+    private Double totalCostUsd;
+
+    @Column(name = "latency_le_100")
+    private Long latencyLe100;
+
+    @Column(name = "latency_le_250")
+    private Long latencyLe250;
+
+    @Column(name = "latency_le_500")
+    private Long latencyLe500;
+
+    @Column(name = "latency_le_1000")
+    private Long latencyLe1000;
+
+    @Column(name = "latency_le_2000")
+    private Long latencyLe2000;
+
+    @Column(name = "latency_le_5000")
+    private Long latencyLe5000;
+
+    @Column(name = "latency_le_10000")
+    private Long latencyLe10000;
+
+    @Column(name = "latency_le_30000")
+    private Long latencyLe30000;
+
+    @Column(name = "latency_le_60000")
+    private Long latencyLe60000;
+
+    @Column(name = "latency_gt_60000")
+    private Long latencyGt60000;
+
     @Column(name = "last_updated_at", nullable = false)
     private LocalDateTime lastUpdatedAt;
 }

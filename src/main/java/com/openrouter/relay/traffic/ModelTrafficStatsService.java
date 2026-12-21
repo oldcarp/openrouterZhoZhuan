@@ -106,10 +106,36 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
     @Override
     public void recordAttempt(String modelId, boolean success, long latencyMillis,
                               String errorCode, Integer upstreamStatus, String pool, String requestType) {
+        recordAttemptInternal(modelId, success, latencyMillis, errorCode, upstreamStatus,
+                pool, requestType, 0L, 0L, 0L, 0.0D, false);
+    }
+
+    @Override
+    public void recordAttemptWithUsage(String modelId, boolean success, long latencyMillis,
+                                       String errorCode, Integer upstreamStatus, String pool,
+                                       String requestType, long promptTokens, long completionTokens,
+                                       long totalTokens, double estimatedCostUsd) {
+        recordAttemptInternal(modelId, success, latencyMillis, errorCode, upstreamStatus,
+                pool, requestType, promptTokens, completionTokens, totalTokens,
+                estimatedCostUsd, true);
+    }
+
+    private void recordAttemptInternal(String modelId, boolean success, long latencyMillis,
+                                       String errorCode, Integer upstreamStatus, String pool,
+                                       String requestType, long promptTokens, long completionTokens,
+                                       long totalTokens, double estimatedCostUsd, boolean withUsage) {
         if (modelId == null || modelId.isBlank()) {
             return;
         }
         long safeLatency = Math.max(0L, latencyMillis);
+        long safePrompt = Math.max(0L, promptTokens);
+        long safeCompletion = Math.max(0L, completionTokens);
+        long safeTotal = ModelUsageCostCalculator.totalTokens(safePrompt, safeCompletion, totalTokens);
+        boolean hasUsage = withUsage
+                && ModelUsageCostCalculator.hasUsage(safePrompt, safeCompletion, safeTotal);
+        long usageSamples = hasUsage ? 1L : 0L;
+        double safeCost = hasUsage && Double.isFinite(estimatedCostUsd)
+                ? Math.max(0.0D, estimatedCostUsd) : 0.0D;
         boolean rateLimited = (upstreamStatus != null && upstreamStatus == 429)
                 || "rate_limited".equalsIgnoreCase(errorCode);
         boolean regionBlocked = (upstreamStatus != null && upstreamStatus == 403)
@@ -151,10 +177,12 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
                 LocalDateTime hourStart = LocalDateTime.now().truncatedTo(ChronoUnit.HOURS);
                 if (jdbcTemplate != null) {
                     recordHourlyAtomically(modelId, normalizedPool, normalizedType, hourStart,
-                            success, safeLatency, rateLimited, regionBlocked, timeout);
+                            success, safeLatency, rateLimited, regionBlocked, timeout,
+                            safePrompt, safeCompletion, safeTotal, usageSamples, safeCost);
                 } else {
                     recordHourlyWithRepository(modelId, normalizedPool, normalizedType, hourStart,
-                            success, safeLatency, rateLimited, regionBlocked, timeout);
+                            success, safeLatency, rateLimited, regionBlocked, timeout,
+                            safePrompt, safeCompletion, safeTotal, usageSamples, safeCost);
                 }
                 changed = true;
             } catch (RuntimeException exception) {
@@ -164,6 +192,40 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
         if (changed) {
             aggregateCache.invalidateAll();
             breakdownCache.invalidateAll();
+        }
+    }
+
+    @Override
+    public void recordUsage(String modelId, String pool, String requestType, LocalDateTime hourStart,
+                            long promptTokens, long completionTokens,
+                            long totalTokens, double estimatedCostUsd) {
+        if (modelId == null || modelId.isBlank() || hourlyRepository == null) {
+            return;
+        }
+        long safePrompt = Math.max(0L, promptTokens);
+        long safeCompletion = Math.max(0L, completionTokens);
+        long safeTotal = ModelUsageCostCalculator.totalTokens(safePrompt, safeCompletion, totalTokens);
+        if (!ModelUsageCostCalculator.hasUsage(safePrompt, safeCompletion, safeTotal)) {
+            return;
+        }
+        double safeCost = Double.isFinite(estimatedCostUsd)
+                ? Math.max(0.0D, estimatedCostUsd) : 0.0D;
+        try {
+            String normalizedPool = normalizePool(pool);
+            String normalizedType = normalizeRequestType(requestType);
+            LocalDateTime resolvedHour = (hourStart == null ? LocalDateTime.now() : hourStart)
+                    .truncatedTo(ChronoUnit.HOURS);
+            if (jdbcTemplate != null) {
+                recordHourlyUsageAtomically(modelId, normalizedPool, normalizedType, resolvedHour,
+                        safePrompt, safeCompletion, safeTotal, safeCost);
+            } else {
+                recordHourlyUsageWithRepository(modelId, normalizedPool, normalizedType, resolvedHour,
+                        safePrompt, safeCompletion, safeTotal, safeCost);
+            }
+            aggregateCache.invalidateAll();
+            breakdownCache.invalidateAll();
+        } catch (RuntimeException exception) {
+            log.warn("failed to record hourly model usage, model={}", modelId, exception);
         }
     }
 
@@ -276,12 +338,26 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
         if (jdbcTemplate != null) {
             return jdbcTemplate.query(
                     "SELECT hour_start, SUM(attempts), SUM(successes), SUM(failures), SUM(rate_limited), "
-                            + "SUM(region_blocked), SUM(timeouts), SUM(total_latency_millis) "
+                            + "SUM(region_blocked), SUM(timeouts), SUM(total_latency_millis), "
+                            + "COALESCE(MAX(max_latency_millis), 0), "
+                            + "COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), "
+                            + "COALESCE(SUM(total_tokens), 0), COALESCE(SUM(usage_samples), 0), "
+                            + "COALESCE(SUM(total_cost_usd), 0), "
+                            + "COALESCE(SUM(latency_le_100), 0), COALESCE(SUM(latency_le_250), 0), "
+                            + "COALESCE(SUM(latency_le_500), 0), COALESCE(SUM(latency_le_1000), 0), "
+                            + "COALESCE(SUM(latency_le_2000), 0), COALESCE(SUM(latency_le_5000), 0), "
+                            + "COALESCE(SUM(latency_le_10000), 0), COALESCE(SUM(latency_le_30000), 0), "
+                            + "COALESCE(SUM(latency_le_60000), 0), COALESCE(SUM(latency_gt_60000), 0) "
                             + "FROM model_traffic_hourly WHERE hour_start >= ? "
                             + "GROUP BY hour_start ORDER BY hour_start",
                     (rs, rowNum) -> new HourlyTrafficPoint(
                             toLocalDateTime(rs.getObject(1)), rs.getLong(2), rs.getLong(3),
-                            rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8)),
+                            rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8),
+                            rs.getLong(9), rs.getLong(10), rs.getLong(11), rs.getLong(12),
+                            rs.getLong(13), rs.getDouble(14),
+                            new HourlyLatencyHistogram(rs.getLong(15), rs.getLong(16), rs.getLong(17),
+                                    rs.getLong(18), rs.getLong(19), rs.getLong(20), rs.getLong(21),
+                                    rs.getLong(22), rs.getLong(23), rs.getLong(24))),
                     Timestamp.valueOf(from));
         }
         Map<LocalDateTime, HourlyTrafficPoint> byHour = new TreeMap<>();
@@ -290,7 +366,10 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
             LocalDateTime hour = row.getHourStart().truncatedTo(ChronoUnit.HOURS);
             HourlyTrafficPoint point = new HourlyTrafficPoint(hour, row.getAttempts(), row.getSuccesses(),
                     row.getFailures(), row.getRateLimited(), row.getRegionBlocked(), row.getTimeouts(),
-                    row.getTotalLatencyMillis());
+                    row.getTotalLatencyMillis(), row.getMaxLatencyMillis(),
+                    safeLong(row.getPromptTokens()), safeLong(row.getCompletionTokens()),
+                    safeLong(row.getTotalTokens()), safeLong(row.getUsageSamples()),
+                    safeDouble(row.getTotalCostUsd()), toLatencyHistogram(row));
             byHour.merge(hour, point, HourlyTrafficPoint::plus);
         }
         return new ArrayList<>(byHour.values());
@@ -498,9 +577,122 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
 
     private void recordHourlyWithRepository(String modelId, String pool, String requestType,
                                             LocalDateTime hourStart, boolean success, long latencyMillis,
-                                            boolean rateLimited, boolean regionBlocked, boolean timeout) {
-        ModelTrafficHourlyEntity entity = hourlyRepository
-                .findByModelIdAndPoolAndRequestTypeAndHourStart(modelId, pool, requestType, hourStart)
+                                            boolean rateLimited, boolean regionBlocked, boolean timeout,
+                                            long promptTokens, long completionTokens, long totalTokens,
+                                            long usageSamples, double estimatedCostUsd) {
+        ModelTrafficHourlyEntity entity = findOrCreateHourly(modelId, pool, requestType, hourStart);
+        applyHourly(entity, success, latencyMillis, rateLimited, regionBlocked, timeout,
+                promptTokens, completionTokens, totalTokens, usageSamples, estimatedCostUsd);
+        hourlyRepository.save(entity);
+    }
+
+    private void recordHourlyAtomically(String modelId, String pool, String requestType,
+                                        LocalDateTime hourStart, boolean success, long latencyMillis,
+                                        boolean rateLimited, boolean regionBlocked, boolean timeout,
+                                        long promptTokens, long completionTokens, long totalTokens,
+                                        long usageSamples, double estimatedCostUsd) {
+        Timestamp hourTimestamp = Timestamp.valueOf(hourStart);
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        int updated = incrementHourly(modelId, pool, requestType, hourTimestamp,
+                success, latencyMillis, rateLimited, regionBlocked, timeout,
+                promptTokens, completionTokens, totalTokens, usageSamples, estimatedCostUsd, now);
+        if (updated == 0) {
+            insertHourlyShell(modelId, pool, requestType, hourStart, hourTimestamp, now);
+            updated = incrementHourly(modelId, pool, requestType, hourTimestamp,
+                    success, latencyMillis, rateLimited, regionBlocked, timeout,
+                    promptTokens, completionTokens, totalTokens, usageSamples, estimatedCostUsd, now);
+        }
+        if (updated == 0) {
+            throw new IllegalStateException("model traffic hourly row update failed");
+        }
+    }
+
+    private int incrementHourly(String modelId, String pool, String requestType, Timestamp hourStart,
+                                boolean success, long latencyMillis, boolean rateLimited,
+                                boolean regionBlocked, boolean timeout, long promptTokens,
+                                long completionTokens, long totalTokens, long usageSamples,
+                                double estimatedCostUsd, Timestamp now) {
+        String bucketColumn = latencyBucketColumn(latencyMillis);
+        String sql = "UPDATE model_traffic_hourly SET attempts = attempts + 1, "
+                + "successes = successes + ?, failures = failures + ?, "
+                + "rate_limited = rate_limited + ?, region_blocked = region_blocked + ?, "
+                + "timeouts = timeouts + ?, total_latency_millis = total_latency_millis + ?, "
+                + "max_latency_millis = CASE WHEN max_latency_millis < ? THEN ? ELSE max_latency_millis END, "
+                + "prompt_tokens = COALESCE(prompt_tokens, 0) + ?, "
+                + "completion_tokens = COALESCE(completion_tokens, 0) + ?, "
+                + "total_tokens = COALESCE(total_tokens, 0) + ?, "
+                + "usage_samples = COALESCE(usage_samples, 0) + ?, "
+                + "total_cost_usd = COALESCE(total_cost_usd, 0) + ?, "
+                + bucketColumn + " = COALESCE(" + bucketColumn + ", 0) + 1, "
+                + "last_updated_at = ? WHERE model_id = ? AND pool = ? AND request_type = ? AND hour_start = ?";
+        return jdbcTemplate.update(sql,
+                success ? 1 : 0, success ? 0 : 1, rateLimited ? 1 : 0, regionBlocked ? 1 : 0,
+                timeout ? 1 : 0, latencyMillis, latencyMillis, latencyMillis,
+                promptTokens, completionTokens, totalTokens, usageSamples, estimatedCostUsd,
+                now, modelId, pool, requestType, hourStart);
+    }
+
+    private void recordHourlyUsageWithRepository(String modelId, String pool, String requestType,
+                                                 LocalDateTime hourStart, long promptTokens,
+                                                 long completionTokens, long totalTokens,
+                                                 double estimatedCostUsd) {
+        ModelTrafficHourlyEntity entity = findOrCreateHourly(modelId, pool, requestType, hourStart);
+        applyHourlyUsage(entity, promptTokens, completionTokens, totalTokens, estimatedCostUsd);
+        hourlyRepository.save(entity);
+    }
+
+    private void recordHourlyUsageAtomically(String modelId, String pool, String requestType,
+                                             LocalDateTime hourStart, long promptTokens,
+                                             long completionTokens, long totalTokens,
+                                             double estimatedCostUsd) {
+        Timestamp hourTimestamp = Timestamp.valueOf(hourStart);
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        int updated = incrementHourlyUsage(modelId, pool, requestType, hourTimestamp,
+                promptTokens, completionTokens, totalTokens, estimatedCostUsd, now);
+        if (updated == 0) {
+            insertHourlyShell(modelId, pool, requestType, hourStart, hourTimestamp, now);
+            updated = incrementHourlyUsage(modelId, pool, requestType, hourTimestamp,
+                    promptTokens, completionTokens, totalTokens, estimatedCostUsd, now);
+        }
+        if (updated == 0) {
+            throw new IllegalStateException("model traffic hourly usage update failed");
+        }
+    }
+
+    private int incrementHourlyUsage(String modelId, String pool, String requestType, Timestamp hourStart,
+                                     long promptTokens, long completionTokens, long totalTokens,
+                                     double estimatedCostUsd, Timestamp now) {
+        return jdbcTemplate.update(
+                "UPDATE model_traffic_hourly SET "
+                        + "prompt_tokens = COALESCE(prompt_tokens, 0) + ?, "
+                        + "completion_tokens = COALESCE(completion_tokens, 0) + ?, "
+                        + "total_tokens = COALESCE(total_tokens, 0) + ?, "
+                        + "usage_samples = COALESCE(usage_samples, 0) + 1, "
+                        + "total_cost_usd = COALESCE(total_cost_usd, 0) + ?, last_updated_at = ? "
+                        + "WHERE model_id = ? AND pool = ? AND request_type = ? AND hour_start = ?",
+                promptTokens, completionTokens, totalTokens, estimatedCostUsd, now,
+                modelId, pool, requestType, hourStart);
+    }
+
+    private void insertHourlyShell(String modelId, String pool, String requestType,
+                                   LocalDateTime hourStart, Timestamp hourTimestamp, Timestamp now) {
+        try {
+            jdbcTemplate.update(
+                    "INSERT INTO model_traffic_hourly(id, model_id, pool, request_type, hour_start, "
+                            + "attempts, successes, failures, rate_limited, region_blocked, timeouts, "
+                            + "total_latency_millis, max_latency_millis, last_updated_at) "
+                            + "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
+                    deterministicHourlyId(modelId, pool, requestType, hourStart),
+                    modelId, pool, requestType, hourTimestamp, now);
+        } catch (DataAccessException race) {
+            // Another instance inserted the same hourly dimension row.
+        }
+    }
+
+    private ModelTrafficHourlyEntity findOrCreateHourly(String modelId, String pool,
+                                                        String requestType, LocalDateTime hourStart) {
+        return hourlyRepository.findByModelIdAndPoolAndRequestTypeAndHourStart(
+                        modelId, pool, requestType, hourStart)
                 .orElseGet(() -> {
                     ModelTrafficHourlyEntity created = new ModelTrafficHourlyEntity();
                     created.setId(deterministicHourlyId(modelId, pool, requestType, hourStart));
@@ -510,54 +702,12 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
                     created.setHourStart(hourStart);
                     return created;
                 });
-        applyHourly(entity, success, latencyMillis, rateLimited, regionBlocked, timeout);
-        hourlyRepository.save(entity);
-    }
-
-    private void recordHourlyAtomically(String modelId, String pool, String requestType,
-                                        LocalDateTime hourStart, boolean success, long latencyMillis,
-                                        boolean rateLimited, boolean regionBlocked, boolean timeout) {
-        Timestamp hourTimestamp = Timestamp.valueOf(hourStart);
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        int updated = incrementHourly(modelId, pool, requestType, hourTimestamp,
-                success, latencyMillis, rateLimited, regionBlocked, timeout, now);
-        if (updated == 0) {
-            try {
-                jdbcTemplate.update(
-                        "INSERT INTO model_traffic_hourly(id, model_id, pool, request_type, hour_start, "
-                                + "attempts, successes, failures, rate_limited, region_blocked, timeouts, "
-                                + "total_latency_millis, max_latency_millis, last_updated_at) "
-                                + "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)",
-                        deterministicHourlyId(modelId, pool, requestType, hourStart),
-                        modelId, pool, requestType, hourTimestamp, now);
-            } catch (DataAccessException race) {
-                // Another instance inserted the same hourly dimension row.
-            }
-            updated = incrementHourly(modelId, pool, requestType, hourTimestamp,
-                    success, latencyMillis, rateLimited, regionBlocked, timeout, now);
-        }
-        if (updated == 0) {
-            throw new IllegalStateException("model traffic hourly row update failed");
-        }
-    }
-
-    private int incrementHourly(String modelId, String pool, String requestType, Timestamp hourStart,
-                                boolean success, long latencyMillis, boolean rateLimited,
-                                boolean regionBlocked, boolean timeout, Timestamp now) {
-        return jdbcTemplate.update(
-                "UPDATE model_traffic_hourly SET attempts = attempts + 1, "
-                        + "successes = successes + ?, failures = failures + ?, "
-                        + "rate_limited = rate_limited + ?, region_blocked = region_blocked + ?, "
-                        + "timeouts = timeouts + ?, total_latency_millis = total_latency_millis + ?, "
-                        + "max_latency_millis = CASE WHEN max_latency_millis < ? THEN ? ELSE max_latency_millis END, "
-                        + "last_updated_at = ? WHERE model_id = ? AND pool = ? AND request_type = ? AND hour_start = ?",
-                success ? 1 : 0, success ? 0 : 1, rateLimited ? 1 : 0, regionBlocked ? 1 : 0,
-                timeout ? 1 : 0, latencyMillis, latencyMillis, latencyMillis, now,
-                modelId, pool, requestType, hourStart);
     }
 
     private void applyHourly(ModelTrafficHourlyEntity entity, boolean success, long latencyMillis,
-                             boolean rateLimited, boolean regionBlocked, boolean timeout) {
+                             boolean rateLimited, boolean regionBlocked, boolean timeout,
+                             long promptTokens, long completionTokens, long totalTokens,
+                             long usageSamples, double estimatedCostUsd) {
         entity.setAttempts(entity.getAttempts() + 1);
         if (success) {
             entity.setSuccesses(entity.getSuccesses() + 1);
@@ -575,7 +725,97 @@ public class ModelTrafficStatsService implements ModelTrafficRecorder, ModelTraf
         }
         entity.setTotalLatencyMillis(entity.getTotalLatencyMillis() + latencyMillis);
         entity.setMaxLatencyMillis(Math.max(entity.getMaxLatencyMillis(), latencyMillis));
+        entity.setPromptTokens(safeLong(entity.getPromptTokens()) + promptTokens);
+        entity.setCompletionTokens(safeLong(entity.getCompletionTokens()) + completionTokens);
+        entity.setTotalTokens(safeLong(entity.getTotalTokens()) + totalTokens);
+        entity.setUsageSamples(safeLong(entity.getUsageSamples()) + usageSamples);
+        entity.setTotalCostUsd(safeDouble(entity.getTotalCostUsd()) + estimatedCostUsd);
+        incrementLatencyBucket(entity, latencyMillis);
         entity.setLastUpdatedAt(LocalDateTime.now());
+    }
+
+    private void applyHourlyUsage(ModelTrafficHourlyEntity entity, long promptTokens,
+                                  long completionTokens, long totalTokens, double estimatedCostUsd) {
+        entity.setPromptTokens(safeLong(entity.getPromptTokens()) + promptTokens);
+        entity.setCompletionTokens(safeLong(entity.getCompletionTokens()) + completionTokens);
+        entity.setTotalTokens(safeLong(entity.getTotalTokens()) + totalTokens);
+        entity.setUsageSamples(safeLong(entity.getUsageSamples()) + 1L);
+        entity.setTotalCostUsd(safeDouble(entity.getTotalCostUsd()) + estimatedCostUsd);
+        entity.setLastUpdatedAt(LocalDateTime.now());
+    }
+
+    private void incrementLatencyBucket(ModelTrafficHourlyEntity entity, long latencyMillis) {
+        long safe = Math.max(0L, latencyMillis);
+        if (safe <= 100L) {
+            entity.setLatencyLe100(safeLong(entity.getLatencyLe100()) + 1L);
+        } else if (safe <= 250L) {
+            entity.setLatencyLe250(safeLong(entity.getLatencyLe250()) + 1L);
+        } else if (safe <= 500L) {
+            entity.setLatencyLe500(safeLong(entity.getLatencyLe500()) + 1L);
+        } else if (safe <= 1_000L) {
+            entity.setLatencyLe1000(safeLong(entity.getLatencyLe1000()) + 1L);
+        } else if (safe <= 2_000L) {
+            entity.setLatencyLe2000(safeLong(entity.getLatencyLe2000()) + 1L);
+        } else if (safe <= 5_000L) {
+            entity.setLatencyLe5000(safeLong(entity.getLatencyLe5000()) + 1L);
+        } else if (safe <= 10_000L) {
+            entity.setLatencyLe10000(safeLong(entity.getLatencyLe10000()) + 1L);
+        } else if (safe <= 30_000L) {
+            entity.setLatencyLe30000(safeLong(entity.getLatencyLe30000()) + 1L);
+        } else if (safe <= 60_000L) {
+            entity.setLatencyLe60000(safeLong(entity.getLatencyLe60000()) + 1L);
+        } else {
+            entity.setLatencyGt60000(safeLong(entity.getLatencyGt60000()) + 1L);
+        }
+    }
+
+    private String latencyBucketColumn(long latencyMillis) {
+        long safe = Math.max(0L, latencyMillis);
+        if (safe <= 100L) {
+            return "latency_le_100";
+        }
+        if (safe <= 250L) {
+            return "latency_le_250";
+        }
+        if (safe <= 500L) {
+            return "latency_le_500";
+        }
+        if (safe <= 1_000L) {
+            return "latency_le_1000";
+        }
+        if (safe <= 2_000L) {
+            return "latency_le_2000";
+        }
+        if (safe <= 5_000L) {
+            return "latency_le_5000";
+        }
+        if (safe <= 10_000L) {
+            return "latency_le_10000";
+        }
+        if (safe <= 30_000L) {
+            return "latency_le_30000";
+        }
+        if (safe <= 60_000L) {
+            return "latency_le_60000";
+        }
+        return "latency_gt_60000";
+    }
+
+    private HourlyLatencyHistogram toLatencyHistogram(ModelTrafficHourlyEntity row) {
+        return new HourlyLatencyHistogram(
+                safeLong(row.getLatencyLe100()), safeLong(row.getLatencyLe250()),
+                safeLong(row.getLatencyLe500()), safeLong(row.getLatencyLe1000()),
+                safeLong(row.getLatencyLe2000()), safeLong(row.getLatencyLe5000()),
+                safeLong(row.getLatencyLe10000()), safeLong(row.getLatencyLe30000()),
+                safeLong(row.getLatencyLe60000()), safeLong(row.getLatencyGt60000()));
+    }
+
+    private long safeLong(Long value) {
+        return value == null ? 0L : Math.max(0L, value);
+    }
+
+    private double safeDouble(Double value) {
+        return value == null || !Double.isFinite(value) ? 0.0D : Math.max(0.0D, value);
     }
 
     private String deterministicHourlyId(String modelId, String pool, String requestType,

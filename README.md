@@ -5,6 +5,8 @@
 ## 已实现能力
 
 - 统一入口：`POST /v1/chat/completions`
+- 多协议开放入口：同时兼容 OpenAI Chat/Responses/Legacy Completions、Anthropic Messages、Google Gemini v1beta、Ollama `/api/chat|generate|tags` 与 Azure OpenAI 兼容别名，覆盖主流聊天/编码客户端
+- 首次运行向导：交互式询问 OpenRouter Key、端口、管理员和本地数据目录，配置保存在 `~/.openrouter-relay/config.properties`，后续启动自动读取；本地 SQLite、模型快照和归档数据默认落在用户目录 `data/`
 - 流式输出：支持 `stream=true` 的 OpenAI 兼容 SSE 增量透传，首个增量前失败自动切换，增量附带 `x_relay`，结束时记录配额与会话内容
 - 用户认证与 API Key 鉴权：`POST /v1/auth/register`、`POST /v1/auth/login`；Key 支持分页列表、创建时设置过期与单 Key RPM、用户自助吊销，以及认证阶段过期/停用校验
 - 管理员 Key 运维：`GET /v1/admin/keys`、详情、吊销/启用、过期时间调整、单 Key 限流调整
@@ -21,9 +23,9 @@
 - 流量感知调度与容量优化：透明记录每日每模型及池/请求类型维度尝试、成功/失败、429/区域/超时与延迟；`traffic_performance` 优先使用同维度画像并向全局平滑；管理员容量报告与容量预测提供并发、上下文、规则权重和未来请求/token趋势
 - 长周期数据治理：管理审计、切换审计、模型流量、额度、运维事件、运行指标和归档会话统一保留策略；支持分批自动清理、dry-run、最大批次保护、多实例任务租约、管理员统计报表、周期趋势对比、容量预测嵌入、保留策略建议及 CSV/JSONL 周期导出
 - 生产阈值校准：持久化每日运行指标与巡检/自愈/备份演练事件，结合容量、治理和当前告警生成带证据/置信度/安全边界的阈值建议；禁止在告警压力下自动放宽阈值
-- 自动校准实验：对内置调度评分权重开展 1–25% 稳定分桶 CANARY A/B，或对校准建议开展不改配置的 OBSERVATION 观察；按组原子记录上游尝试/失败/429/延迟，到期自动恢复基线，守卫或告警触发自动回滚，规则被外部修改时检测漂移且不覆盖，安全完成后仅人工显式采纳候选值
-- 小时级流量模型：按小时+模型+池+请求类型原子记录流量，提供连续小时序列、24 小时时间段画像、峰值定位与同小时历史样本的 95% 近似预测区间；小时表纳入数据治理
-- 治理报表运维化：支持定时/手动快照、快照历史与差异、内置 SVG HTML 可视化、JSON 下载，以及本地目录或 S3 兼容对象存储归档；归档失败保留数据库快照、可重试并写入运维事件
+- 自动校准实验与复盘：对内置调度评分权重开展 1–25% 稳定分桶 CANARY A/B，或对校准建议开展不改配置的 OBSERVATION 观察；支持持久化定时计划、按实验覆盖最小样本提前结束/告警开关/失败率/429/延迟停止条件，按组原子记录上游尝试并输出 Prometheus 计数与延迟，到期自动恢复基线、守卫自动回滚、规则漂移保护、历史实验对比、JSON 差异和内置 SVG HTML 复盘，安全完成后仅人工显式采纳候选值
+- 小时级 Token/成本与延迟模型：按小时+模型+池+请求类型原子记录 attempts、prompt/completion/total tokens、usage 样本、估算 USD 成本与固定延迟直方图，提供连续小时序列、24 小时时间段画像、p50/p90/p95/p99、token/成本预测以及 leave-one-out 残差校准的保守 95% 区间；小时表纳入数据治理
+- 治理报表运维化与归档生命周期：支持定时/手动快照、历史差异、内置 SVG HTML、JSON 下载、本地/S3 SigV4 归档；新增归档对象索引、SHA-256/大小校验、定时恢复解析验证、本地/S3 生命周期到期标记与规则预览，数据库清理与外部对象删除保持独立
 - 调度上下文：自动路由读取 `tools`、`stream`、`max_tokens` 与 token 估算；模型快照解析 OpenRouter `pricing.prompt/completion` 并在模型接口暴露 `inputCost/outputCost`
 - 差异化配额与调度：支持 `DEFAULT → TENANT → USER → API_KEY` 策略继承；可配置 API Key 合计日额度、请求窗口、自动路由优先级上限和调度权重
 - 策略管理：仅 `ADMIN` 可访问策略 CRUD、有效策略查询和用户租户分配接口；配置 `RELAY_ADMIN_USERNAME` 后注册指定用户名即可获得管理员角色
@@ -37,12 +39,50 @@
 - 入口流量控制：`RateLimitStrategy` 可插拔，默认使用共享数据库的一分钟滑动窗口；先按出口 IP 限流，再按 API Key 独立 RPM 限流，多实例合计生效
 - 上游并发控制：聊天请求通过共享并发槽位限制全实例同时访问上游的请求数，默认全实例合计最大并发 4
 - 额度原子记账：确定性主键、自然键唯一约束和数据库原子增量更新，避免多实例丢账或生成重复记录
-- 健康检查与指标：`GET /healthz`、`/actuator/metrics`、`/actuator/prometheus`，使用 `micrometer-registry-prometheus` 暴露入口、聊天结果、上游尝试、限流、429 冷却、切换原因与共享并发指标
+- 健康检查与指标：`GET /healthz`、`/actuator/metrics`、`/actuator/prometheus`，使用 `micrometer-registry-prometheus` 暴露入口、聊天结果、上游尝试、限流、429 冷却、切换原因、共享并发以及校准实验尝试/延迟/转换/计划指标
 - 阈值告警：应用内滚动窗口评估队列拒绝率、入口 429 率、上游 429 率、模型切换率和上游错误率，支持最小样本抑制、状态切换日志和 `GET /v1/admin/alerts` 管理员查询
 - 多实例监控资产：`ops/monitoring` 提供 Prometheus 抓取配置、8 条告警规则、12 面板 Grafana Dashboard 与部署说明
 - 部署与容量治理：多阶段 JDK 21 Dockerfile、Relay + PostgreSQL Compose、优雅停机、连接池配置、PostgreSQL/SQLite 备份恢复脚本、容量规划与告警 Runbook
 - 发布自动化：支持语义化版本标签、OCI 镜像标签、多架构 GHCR 发布、SBOM/Provenance、审批部署、自动与手动回滚、JAR 校验和，以及 PostgreSQL/SQLite 定时备份恢复演练
 - 运维自动化：提供生产健康/版本/指标/告警巡检、带连续失败阈值/冷却/重启上限的安全自愈、Webhook 失败通知、systemd 定时任务模板与备份演练失败告警
+
+## 首次运行与主流客户端连接
+
+首次在交互终端运行会自动进入向导；也可显式执行：
+
+```powershell
+java -jar openrouter-relay-*.jar --setup
+# Windows 可双击/执行：
+.\ops\launchers\openrouter-relay.cmd
+```
+
+向导会隐藏输入 OpenRouter API Key，并询问端口、监听地址、管理员用户名、本地数据目录及本机 Ollama 免密钥选项。配置写入：
+
+```text
+~/.openrouter-relay/config.properties
+```
+
+数据默认写入：
+
+```text
+~/.openrouter-relay/data/relay.db
+~/.openrouter-relay/data/model-snapshot.json
+~/.openrouter-relay/data/governance-snapshots/
+```
+
+以后启动自动读取该配置，无需重复输入；可用 `--setup`、`--setup-only`、`--config=<path>`、`--no-setup` 控制，`OPENROUTER_RELAY_HOME` / `OPENROUTER_RELAY_CONFIG` 可覆盖本地路径。向导生成一个 `ork_...` 本地客户端令牌，支持自定义 Key 的客户端直接填写；本机回环 Ollama 客户端可不带 Key，外部请求仍必须通过鉴权。
+
+协议入口：
+
+| 协议 | 地址 | 鉴权 |
+|---|---|---|
+| OpenAI Chat/Responses/Legacy | `http://localhost:8080/v1` | Bearer / x-api-key / query key |
+| Anthropic Messages | `http://localhost:8080/v1/messages` | `x-api-key` / Bearer |
+| Gemini v1beta | `http://localhost:8080/v1beta` | `x-goog-api-key` / `?key=` / Bearer |
+| Ollama | `http://localhost:8080/api` | 本机回环免密钥，远端需 Key |
+| Azure OpenAI 别名 | `http://localhost:8080/openai/deployments/{deployment}` | `api-key` / Bearer |
+
+未知模型名默认回退自动路由，因此在 Chatbox、Cherry Studio、Cursor、Cline、Continue、Claude Code、Gemini 风格客户端或 Ollama 客户端中填写 `gpt-*`、`claude-*` 等展示名也可工作。详细配置与兼容边界见 [主流客户端连接与首次运行向导](ops/operations/client-compatibility.md)。
 
 ## 策略与配额管理
 
@@ -113,9 +153,10 @@
 - `traffic_performance` 评分规则根据最近流量窗口计算成功率、429 率、区域限制率、超时率与平均延迟；无样本返回中性分 `0.5`，样本不足时向中性平滑，可通过规则权重/灰度接口动态调整影响力。
 - 管理员容量报告：`GET /v1/admin/capacity/report?days=7`。返回总体尝试/成功/失败/限流/延迟、额度 token/请求、当前与建议并发、理论 RPM、建议 `recentMessages`、建议 `traffic_performance` 权重，以及逐模型流量和 token 画像。
 - 细粒度画像与预测：`model_traffic_breakdown_daily` 按 `pool + request_type` 统计；`GET /v1/admin/capacity/forecast?days=14&horizonDays=7` 使用线性回归与日均平滑预测未来 requests/tokens、增长率和建议并发，并返回各维度成功率/429率/延迟占比。
-- 小时级流量模型：`model_traffic_hourly` 按 `hour_start + model + pool + request_type` 原子统计；`GET /v1/admin/capacity/hourly?days=7&horizonHours=24` 返回连续小时序列、24 小时时间段画像、峰值小时和基于同小时历史均值/样本方差的 95% 近似预测区间，当前小时仅计入序列/总量而不进入跨天画像。
+- 小时级 Token/成本与延迟：`model_traffic_hourly` 按 `hour_start + model + pool + request_type` 原子统计 attempts、tokens、usage 样本、估算成本和延迟直方图；非流式与流式 usage 均透明归集，流式最终 usage 补记到 attempt 所属小时且不重复，缺失 usage 时保留 attempts/延迟。
+- 小时容量接口：`GET /v1/admin/capacity/hourly?days=7&horizonHours=24` 返回连续小时序列、24 小时时间段画像、峰值小时、p50/p90/p95/p99、token/成本汇总与预测，以及 `intervalCalibrations` 的 attempts/tokens/cost 校准 z 值、残差样本和区间乘数；活动小时历史残差不足时保守回退默认 1.96，样本充足时按 95% leave-one-out 残差分位扩宽区间（上限 `hourly-forecast-max-z`）。
 - 容量建议不会自动修改运行配置；管理员需结合业务和 [容量规划](ops/operations/capacity-planning.md) 人工应用。
-- 配置项：`relay.traffic.window-days`、`cache-seconds`、`min-samples`、`latency-target-millis`，以及 `relay.capacity.target-tokens-per-request`、`max-recommended-concurrency`、`hourly-history-default-days`、`hourly-history-max-days`、`hourly-forecast-default-horizon-hours`、`hourly-forecast-max-horizon-hours`。
+- 配置项：`relay.traffic.window-days`、`cache-seconds`、`min-samples`、`latency-target-millis`，以及 `relay.capacity.target-tokens-per-request`、`max-recommended-concurrency`、`hourly-history-default-days`、`hourly-history-max-days`、`hourly-forecast-default-horizon-hours`、`hourly-forecast-max-horizon-hours`、`hourly-forecast-calibration-min-samples`、`hourly-forecast-max-z`。
 
 ## 长周期数据治理
 
@@ -124,6 +165,7 @@
 - 趋势与容量联动：`GET /v1/admin/governance/trends?days=14&horizonDays=7`，返回当前周期与上一等长周期逐日指标、8 项环比、嵌入式容量预测及十类数据集的保留策略建议。
 - 周期导出：`GET /v1/admin/governance/export?dataset=traffic&from=2026-12-01&to=2026-12-20&format=jsonl&limit=10000`，支持 CSV/JSONL，默认导出最近 30 天、上限 100000 行；仅导出固定白名单列，CSV 带 UTF-8 BOM、字段转义与公式注入防护，成功后写入 `governance.export` 管理审计。
 - 快照与可视化：`POST /v1/admin/governance/snapshots` 手动生成，`GET` 列表/详情/`diff`，`GET /{id}/visualize` 输出内置 SVG HTML，`GET /{id}/download` 下载原始 JSON，归档失败可用 `POST /{id}/archive` 重试。
+- 归档对象治理：`GET /v1/admin/governance/archive-objects` 查询索引，`GET .../stats` 查看校验/恢复/生命周期统计，`GET .../lifecycle-policy` 获取与 S3 prefix/保留期一致的规则预览，`POST .../{id}/verify` 和 `restore-verify` 手动校验，`POST .../verify-batch` 批量校验；定时调度器按租约自动验证并写审计/运维事件。
 - 安全清理：`POST /v1/admin/governance/cleanup?dryRun=true|false`，默认 dry-run；实际清理按批执行、受最大批次数保护，达到上限返回 `truncated` 并等待下一周期，成功后写入 `governance.cleanup` 管理审计；已归档的本地/S3 文件不由数据库清理删除。
 - 自动调度：`DataGovernanceScheduler` 默认每日执行，多实例通过 `data-governance-cleanup` 任务租约保证单实例执行；`GovernanceSnapshotScheduler` 定时生成快照并通过 `governance-report-snapshot` 租约保证单实例执行；归档目标支持 `none`、`local` 与 S3 兼容 SigV4 PUT。
 - 配置项：`relay.governance.enabled`、`cleanup-interval-millis`、`initial-delay-millis`、`audit-retention-days`、`switch-retention-days`、`traffic-retention-days`、`traffic-breakdown-retention-days`、`traffic-hourly-retention-days`、`quota-retention-days`、`operation-event-retention-days`、`operation-metrics-retention-days`、`archived-session-retention-days`、`snapshot-retention-days`、`snapshot.*`、`archive.*`、`batch-size`、`max-batches`。
@@ -135,8 +177,9 @@
 - 运维事件采集：`POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary?days=7`，记录巡检、自愈、备份与恢复演练状态；`report-event.sh` 与 `run-with-alert.sh` 支持通过 `OPS_EVENT_URL` / `RELAY_ADMIN_API_KEY` 自动上报。
 - 校准报告：`GET /v1/admin/calibration/report?days=7`，聚合运行指标、事件、容量、治理积压和当前告警，输出并发、上下文、流量规则权重、五类告警阈值、最小样本与保留期建议。
 - 安全规则：样本不足不调整；观测比率高于当前阈值时禁止放宽；低比率时单次最多收紧 50%；输出置信度、证据、应用方式和安全说明，建议不会自动应用。
-- 自动校准实验：`POST /v1/admin/calibration/experiments` 启动 `CANARY`/`OBSERVATION`，支持列表、详情、手动评估、停止与 `promote`；实验前保存调度规则快照，到期或守卫触发自动恢复基线，`PROMOTED` 仅由管理员显式触发。
-- 实验配置：`relay.calibration.experiment.default-canary-percent`（默认 10）、`max-canary-percent`（默认 25）、`default-duration-minutes`、`max-duration-minutes`、`evaluation-interval-millis` 及失败率/429/延迟守卫阈值。
+- 自动校准实验：`POST /v1/admin/calibration/experiments` 启动 `CANARY`/`OBSERVATION`，支持列表、详情、手动评估、停止与 `promote`；实验前保存调度规则快照，支持 `stopWhenMinSamplesReached`、`stopOnActiveAlert` 和五个守卫阈值按实验覆盖，到期或守卫触发自动恢复基线，`PROMOTED` 仅由管理员显式触发。
+- 计划与复盘：`/v1/admin/calibration/plans` 支持计划创建、更新、取消、删除、手动运行和到期自动启动；`GET /v1/admin/calibration/experiments/compare?from=&to=` 返回历史差异，`GET .../{id}/visualize` 与 `GET .../compare/visualize` 返回无 JavaScript 的 SVG HTML 复盘；Prometheus 输出 `relay_calibration_experiment_*` 指标。
+- 实验配置：`relay.calibration.experiment.default-canary-percent`（默认 10）、`max-canary-percent`（默认 25）、`max-plan-lead-days`、`default-duration-minutes`、`max-duration-minutes`、`evaluation-interval-millis`、`default-stop-on-active-alert`、`default-stop-when-min-samples-reached` 及失败率/429/延迟守卫阈值。
 - 详细使用方式见 [生产阈值校准](ops/operations/threshold-calibration.md)，实验流程、状态机与回滚边界见 [自动校准实验框架](ops/operations/calibration-experiments.md)。
 
 ## 部署与运维
@@ -167,6 +210,8 @@ Invoke-RestMethod http://localhost:8080/healthz
 ## 运行
 
 ### 单实例（默认 SQLite）
+
+推荐首次使用者先执行 `java -jar openrouter-relay-*.jar --setup` 或 `ops/launchers/openrouter-relay.cmd`，让向导生成用户目录配置。也可以使用传统环境变量方式：
 
 1. 配置 OpenRouter 上游 Key，可选配置管理员用户名：
 
@@ -202,11 +247,13 @@ $env:RELAY_DATABASE_PASSWORD="your-password"
 .\mvnw.cmd clean test
 ```
 
-当前自动化测试 **278 项，0 失败，0 错误**，覆盖跨实例租约互斥与续期、会话串行、上游共享并发、共享 IP/Key 限流、任务单实例执行、并发额度原子记账、策略继承/失效、管理员鉴权、可插拔调度评分、规则权重/灰度/解释、细粒度真实流量画像与日级容量预测、小时级序列/时间段画像/峰值/置信区间预测、十类长周期数据治理、治理趋势对比/保留建议与 CSV/JSONL 导出、定时/手动治理快照/差异/HTML 可视化/本地与 S3 归档、生产阈值校准、自动校准实验分组/守卫/回滚/漂移保护/采纳与审计、发布版本信息、发布/回滚与运维自动化脚本模拟、备份演练、上下文/成本/工具类型评分、策略化额度窗口、滚动窗口告警、Prometheus 端点、归档列表/恢复/清理、消息级模型溯源、API Key 生命周期、管理审计、模型控制、额度调整和切换审计过滤分页统计链路。
+当前自动化测试 **353 项，0 失败，0 错误**，覆盖跨实例租约互斥与续期、会话串行、上游共享并发、共享 IP/Key 限流、任务单实例执行、并发额度原子记账、策略继承/失效、管理员鉴权、可插拔调度评分、规则权重/灰度/解释、细粒度真实流量画像与日级容量预测、小时级序列/时间段画像/峰值/延迟分位/token 成本预测与校准区间、十类长周期数据治理、治理趋势对比/保留建议与 CSV/JSONL 导出、定时/手动治理快照/差异/HTML 可视化/本地与 S3 归档/对象索引与恢复校验/生命周期策略、生产阈值校准、自动校准实验分组/守卫/覆盖停止条件/定时计划/回滚/漂移保护/采纳/历史对比/HTML 复盘/Prometheus 指标与审计、发布版本信息、发布/回滚与运维自动化脚本模拟、备份演练、上下文/成本/工具类型评分、策略化额度窗口、滚动窗口告警、Prometheus 端点、多协议 OpenAI/Anthropic/Gemini/Ollama/Azure 转换、本地向导与用户目录配置、归档列表/恢复/清理、消息级模型溯源、API Key 生命周期、管理审计、模型控制、额度调整和切换审计过滤分页统计链路。
 
 ## 目录结构
 
 - `adapter`：OpenRouter 上游适配层
+- `bootstrap`：首次运行向导、用户目录配置加载、本地兼容令牌与启动提示
+- `api/controller/compat`：OpenAI Responses/Legacy/Azure、Anthropic、Gemini、Ollama 协议兼容转换
 - `api`：统一 REST 接口、DTO、限流拦截器与管理接口
 - `auth`：用户与 API Key 注册、校验、过期、吊销与 Key 管理
 - `audit`：管理操作审计落库与过滤查询

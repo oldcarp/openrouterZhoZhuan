@@ -3,6 +3,7 @@ package com.openrouter.relay.calibration;
 import com.openrouter.relay.config.RelayProperties;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.AlertEvaluator;
+import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.scheduler.rule.SchedulingRuleConfiguration;
 import com.openrouter.relay.scheduler.rule.SchedulingRuleService;
 import com.openrouter.relay.scheduler.rule.SchedulingRuleSpec;
@@ -22,15 +23,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.ACTIVE_SLOT;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.MODE_CANARY;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.MODE_OBSERVATION;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_CANCELLED;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_COMPLETED;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_FAILED;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_PROMOTED;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_ROLLED_BACK;
-import static com.openrouter.relay.calibration.CalibrationExperimentConstants.STATUS_RUNNING;
+import static com.openrouter.relay.calibration.CalibrationExperimentConstants.*;
 
 @Service
 public class CalibrationExperimentService {
@@ -59,14 +52,17 @@ public class CalibrationExperimentService {
     private final AlertEvaluator alertEvaluator;
     private final RelayProperties properties;
     private final Clock clock;
+    private final RelayMetrics metrics;
 
     @Autowired
     public CalibrationExperimentService(CalibrationExperimentRepository repository,
                                         CalibrationExperimentObservationService observationService,
                                         SchedulingRuleService ruleService,
                                         AlertEvaluator alertEvaluator,
-                                        RelayProperties properties) {
-        this(repository, observationService, ruleService, alertEvaluator, properties, Clock.systemDefaultZone());
+                                        RelayProperties properties,
+                                        RelayMetrics metrics) {
+        this(repository, observationService, ruleService, alertEvaluator, properties,
+                Clock.systemDefaultZone(), metrics);
     }
 
     CalibrationExperimentService(CalibrationExperimentRepository repository,
@@ -75,26 +71,80 @@ public class CalibrationExperimentService {
                                  AlertEvaluator alertEvaluator,
                                  RelayProperties properties,
                                  Clock clock) {
+        this(repository, observationService, ruleService, alertEvaluator, properties, clock, null);
+    }
+
+    CalibrationExperimentService(CalibrationExperimentRepository repository,
+                                 CalibrationExperimentObservationService observationService,
+                                 SchedulingRuleService ruleService,
+                                 AlertEvaluator alertEvaluator,
+                                 RelayProperties properties,
+                                 Clock clock,
+                                 RelayMetrics metrics) {
         this.repository = repository;
         this.observationService = observationService;
         this.ruleService = ruleService;
         this.alertEvaluator = alertEvaluator;
         this.properties = properties;
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
+        this.metrics = metrics;
     }
 
     @Transactional
     public CalibrationExperimentReport start(CalibrationExperimentSpec spec, String createdBy) {
+        return startInternal(spec, createdBy, null);
+    }
+
+    @Transactional
+    public CalibrationExperimentReport startForPlan(CalibrationExperimentSpec spec, String createdBy,
+                                                     String planId) {
+        if (planId == null || planId.isBlank()) {
+            throw ApiException.badRequest("计划 ID 不能为空");
+        }
+        return startInternal(spec, createdBy, planId.trim());
+    }
+    /**
+     * 校验并规范化实验参数，供定时计划复用；运行期仍会再次检查规则状态与全局安全闸门。
+     */
+    public CalibrationExperimentSpec normalizeSpec(CalibrationExperimentSpec spec) {
         if (spec == null) {
             throw ApiException.badRequest("实验配置不能为空");
         }
         RelayProperties.Calibration.Experiment config = properties.getCalibration().getExperiment();
         String mode = normalizeMode(spec.mode());
         String parameter = normalizeParameter(spec.parameter());
-        Double candidate = validateCandidate(spec.candidateValue());
+        Double candidate = validateCandidate(spec.candidateValue(), mode);
+        if (MODE_CANARY.equals(mode)) {
+            if (!SCHEDULING_WEIGHT.matcher(parameter).matches()) {
+                throw ApiException.badRequest("CANARY 仅支持 scheduling.<rule>.weight");
+            }
+        } else if (!OBSERVATION_PARAMETERS.contains(parameter)
+                && !SCHEDULING_WEIGHT.matcher(parameter).matches()) {
+            throw ApiException.badRequest("OBSERVATION 仅支持校准报告中的已知参数");
+        }
         int durationMinutes = validateDuration(spec.durationMinutes(), config);
         int minSamples = validateMinSamples(spec.minSamples(), config);
+        int canaryPercent = MODE_CANARY.equals(mode)
+                ? validateCanaryPercent(spec.canaryPercent(), config) : 0;
         String notes = truncate(spec.notes(), MAX_NOTES_LENGTH);
+        boolean stopWhenMinSamplesReached = spec.stopWhenMinSamplesReached() == null
+                ? config.isDefaultStopWhenMinSamplesReached() : spec.stopWhenMinSamplesReached();
+        boolean stopOnActiveAlert = spec.stopOnActiveAlert() == null
+                ? config.isDefaultStopOnActiveAlert() : spec.stopOnActiveAlert();
+        return new CalibrationExperimentSpec(
+                mode, parameter, candidate, canaryPercent, durationMinutes, minSamples, notes,
+                stopWhenMinSamplesReached, stopOnActiveAlert,
+                validateRateThreshold("maxFailureRateIncrease", spec.maxFailureRateIncrease()),
+                validateRateThreshold("maxRateLimitRateIncrease", spec.maxRateLimitRateIncrease()),
+                validateRateThreshold("maxAbsoluteFailureRate", spec.maxAbsoluteFailureRate()),
+                validateRateThreshold("maxAbsoluteRateLimitRate", spec.maxAbsoluteRateLimitRate()),
+                validateLatencyRatio(spec.maxLatencyIncreaseRatio()));
+    }
+
+    private CalibrationExperimentReport startInternal(CalibrationExperimentSpec rawSpec,
+                                                       String createdBy, String planId) {
+        CalibrationExperimentSpec spec = normalizeSpec(rawSpec);
+        RelayProperties.Calibration.Experiment config = properties.getCalibration().getExperiment();
         if (activeAlertCount() > 0) {
             throw ApiException.conflict("存在激活告警，禁止启动校准实验");
         }
@@ -105,31 +155,37 @@ public class CalibrationExperimentService {
         LocalDateTime now = LocalDateTime.now(clock);
         CalibrationExperimentEntity entity = new CalibrationExperimentEntity();
         entity.setId(UUID.randomUUID().toString());
-        entity.setMode(mode);
-        entity.setParameter(parameter);
-        entity.setCandidateValue(format(candidate));
-        entity.setDurationMinutes(durationMinutes);
-        entity.setMinSamples(minSamples);
+        entity.setMode(spec.mode());
+        entity.setParameter(spec.parameter());
+        entity.setCandidateValue(format(spec.candidateValue()));
+        entity.setDurationMinutes(spec.durationMinutes());
+        entity.setMinSamples(spec.minSamples());
+        entity.setPlanId(planId);
+        entity.setStopOnActiveAlert(spec.stopOnActiveAlert());
+        entity.setStopWhenMinSamplesReached(spec.stopWhenMinSamplesReached());
+        entity.setMaxFailureRateIncrease(spec.maxFailureRateIncrease());
+        entity.setMaxRateLimitRateIncrease(spec.maxRateLimitRateIncrease());
+        entity.setMaxAbsoluteFailureRate(spec.maxAbsoluteFailureRate());
+        entity.setMaxAbsoluteRateLimitRate(spec.maxAbsoluteRateLimitRate());
+        entity.setMaxLatencyIncreaseRatio(spec.maxLatencyIncreaseRatio());
         entity.setStatus(STATUS_RUNNING);
         entity.setActiveSlot(ACTIVE_SLOT);
         entity.setCreatedBy(truncate(createdBy, 64));
-        entity.setNotes(notes);
+        entity.setNotes(spec.notes());
         entity.setCreatedAt(now);
         entity.setStartedAt(now);
-        entity.setEndsAt(now.plusMinutes(durationMinutes));
+        entity.setEndsAt(now.plusMinutes(spec.durationMinutes()));
         entity.setUpdatedAt(now);
 
-        if (MODE_CANARY.equals(mode)) {
-            configureCanary(entity, parameter, candidate, spec.canaryPercent(), config);
+        if (MODE_CANARY.equals(spec.mode())) {
+            configureCanary(entity, spec.parameter(), spec.candidateValue(), spec.canaryPercent(), config);
         } else {
-            if (!OBSERVATION_PARAMETERS.contains(parameter) && !SCHEDULING_WEIGHT.matcher(parameter).matches()) {
-                throw ApiException.badRequest("OBSERVATION 仅支持校准报告中的已知参数");
-            }
             entity.setCanaryPercent(0);
             entity.setPreviousOverridden(false);
         }
         try {
             CalibrationExperimentEntity saved = repository.saveAndFlush(entity);
+            recordStarted(saved);
             return report(saved);
         } catch (DataIntegrityViolationException exception) {
             throw ApiException.conflict("已有运行中的校准实验");
@@ -153,8 +209,7 @@ public class CalibrationExperimentService {
 
     @Transactional
     public CalibrationExperimentEvaluation evaluate(String id) {
-        CalibrationExperimentEntity entity = requireExperiment(id);
-        return evaluateEntity(entity, LocalDateTime.now(clock));
+        return evaluateEntity(requireExperiment(id), LocalDateTime.now(clock));
     }
 
     @Transactional
@@ -165,7 +220,6 @@ public class CalibrationExperimentService {
         }
         return Optional.of(evaluateEntity(active.get(), LocalDateTime.now(clock)));
     }
-
     @Transactional
     public CalibrationExperimentReport stop(String id, String reason) {
         CalibrationExperimentEntity entity = requireExperiment(id);
@@ -187,7 +241,9 @@ public class CalibrationExperimentService {
         entity.setActiveSlot(null);
         entity.setEndedAt(now);
         entity.setUpdatedAt(now);
-        return report(repository.save(entity));
+        CalibrationExperimentEntity saved = repository.save(entity);
+        recordTransition(saved, "manual_stop");
+        return report(saved);
     }
 
     @Transactional
@@ -210,23 +266,40 @@ public class CalibrationExperimentService {
         entity.setDecisionReason("manual_promotion_after_experiment");
         entity.setPromotedAt(now);
         entity.setUpdatedAt(now);
-        return report(repository.save(entity));
+        CalibrationExperimentEntity saved = repository.save(entity);
+        recordTransition(saved, "promote");
+        return report(saved);
     }
 
     private CalibrationExperimentEvaluation evaluateEntity(CalibrationExperimentEntity entity, LocalDateTime now) {
         if (!STATUS_RUNNING.equals(entity.getStatus())) {
             return new CalibrationExperimentEvaluation(report(entity), false, null);
         }
-        CalibrationExperimentMetrics metrics = observationService.metrics(entity.getId());
-        String guardrailReason = guardrailBreach(entity, metrics, activeAlertCount());
+        CalibrationExperimentMetrics metricsSnapshot = observationService.metrics(entity.getId());
+        String guardrailReason = guardrailBreach(entity, metricsSnapshot, activeAlertCount());
         if (guardrailReason != null) {
             String action = finish(entity, STATUS_ROLLED_BACK, "guardrail_breach", guardrailReason, now);
             return new CalibrationExperimentEvaluation(report(entity), true, action);
         }
+        if (Boolean.TRUE.equals(entity.getStopWhenMinSamplesReached())) {
+            if (MODE_CANARY.equals(entity.getMode())) {
+                boolean enoughSamples = hasSamples(metricsSnapshot.control(), entity.getMinSamples())
+                        && hasSamples(metricsSnapshot.treatment(), entity.getMinSamples());
+                if (enoughSamples) {
+                    String action = finish(entity, STATUS_COMPLETED, "candidate_eligible_for_review",
+                            "target_samples_reached", now);
+                    return new CalibrationExperimentEvaluation(report(entity), true, action);
+                }
+            } else if (hasSamples(metricsSnapshot.observation(), entity.getMinSamples())) {
+                String action = finish(entity, STATUS_COMPLETED, "observation_completed",
+                        "target_samples_reached", now);
+                return new CalibrationExperimentEvaluation(report(entity), true, action);
+            }
+        }
         if (!now.isBefore(entity.getEndsAt())) {
             if (MODE_CANARY.equals(entity.getMode())) {
-                boolean enoughSamples = hasSamples(metrics.control(), entity.getMinSamples())
-                        && hasSamples(metrics.treatment(), entity.getMinSamples());
+                boolean enoughSamples = hasSamples(metricsSnapshot.control(), entity.getMinSamples())
+                        && hasSamples(metricsSnapshot.treatment(), entity.getMinSamples());
                 String action = enoughSamples
                         ? finish(entity, STATUS_COMPLETED, "candidate_eligible_for_review",
                         "target_samples_reached_and_guardrails_passed", now)
@@ -234,7 +307,7 @@ public class CalibrationExperimentService {
                         "duration_elapsed_before_min_samples", now);
                 return new CalibrationExperimentEvaluation(report(entity), true, action);
             }
-            boolean enoughSamples = hasSamples(metrics.observation(), entity.getMinSamples());
+            boolean enoughSamples = hasSamples(metricsSnapshot.observation(), entity.getMinSamples());
             String action = enoughSamples
                     ? finish(entity, STATUS_COMPLETED, "observation_completed",
                     "observation_window_clean", now)
@@ -259,7 +332,9 @@ public class CalibrationExperimentService {
         entity.setEndedAt(now);
         entity.setUpdatedAt(now);
         repository.save(entity);
-        return STATUS_ROLLED_BACK.equals(status) ? "rollback" : "complete";
+        String action = STATUS_ROLLED_BACK.equals(status) ? "rollback" : "complete";
+        recordTransition(entity, action);
+        return action;
     }
 
     private void markRuleDrift(CalibrationExperimentEntity entity, LocalDateTime now, String reason) {
@@ -269,8 +344,8 @@ public class CalibrationExperimentService {
         entity.setActiveSlot(null);
         entity.setEndedAt(now);
         entity.setUpdatedAt(now);
+        recordTransition(entity, "rule_drift_detected");
     }
-
     private void configureCanary(CalibrationExperimentEntity entity, String parameter, double candidate,
                                  Integer requestedCanaryPercent,
                                  RelayProperties.Calibration.Experiment config) {
@@ -347,52 +422,51 @@ public class CalibrationExperimentService {
     }
 
     private String guardrailBreach(CalibrationExperimentEntity entity,
-                                   CalibrationExperimentMetrics metrics, int activeAlerts) {
-        if (activeAlerts > 0) {
+                                   CalibrationExperimentMetrics metricsSnapshot, int activeAlerts) {
+        CalibrationExperimentReport.Guardrails guardrails = effectiveGuardrails(entity);
+        boolean stopOnAlert = entity.getStopOnActiveAlert() == null
+                ? properties.getCalibration().getExperiment().isDefaultStopOnActiveAlert()
+                : entity.getStopOnActiveAlert();
+        if (stopOnAlert && activeAlerts > 0) {
             return "active_alert_during_experiment";
         }
-        RelayProperties.Calibration.Experiment config = properties.getCalibration().getExperiment();
-        int guardrailSamples = Math.max(1,
-                Math.min(entity.getMinSamples(), Math.max(1, config.getMinSamplesFloor())));
+        int guardrailSamples = guardrails.guardrailMinSamples();
         List<String> reasons = new ArrayList<>();
         if (MODE_CANARY.equals(entity.getMode())) {
-            CalibrationExperimentMetrics.VariantMetrics control = metrics.control();
-            CalibrationExperimentMetrics.VariantMetrics treatment = metrics.treatment();
+            CalibrationExperimentMetrics.VariantMetrics control = metricsSnapshot.control();
+            CalibrationExperimentMetrics.VariantMetrics treatment = metricsSnapshot.treatment();
             if (!hasSamples(control, guardrailSamples) || !hasSamples(treatment, guardrailSamples)) {
                 return null;
             }
-            if (treatment.failureRate() > control.failureRate() + config.getMaxFailureRateIncrease()
-                    || treatment.failureRate() > config.getMaxAbsoluteFailureRate()) {
+            if (treatment.failureRate() > control.failureRate() + guardrails.maxFailureRateIncrease()
+                    || treatment.failureRate() > guardrails.maxAbsoluteFailureRate()) {
                 reasons.add("treatment_failure_rate_guardrail");
             }
-            if (treatment.rateLimitRate() > control.rateLimitRate() + config.getMaxRateLimitRateIncrease()
-                    || treatment.rateLimitRate() > config.getMaxAbsoluteRateLimitRate()) {
+            if (treatment.rateLimitRate() > control.rateLimitRate() + guardrails.maxRateLimitRateIncrease()
+                    || treatment.rateLimitRate() > guardrails.maxAbsoluteRateLimitRate()) {
                 reasons.add("treatment_rate_limit_guardrail");
             }
             if (control.averageLatencyMillis() > 0.0D
                     && treatment.averageLatencyMillis()
-                    > control.averageLatencyMillis() * config.getMaxLatencyIncreaseRatio()) {
+                    > control.averageLatencyMillis() * guardrails.maxLatencyIncreaseRatio()) {
                 reasons.add("treatment_latency_guardrail");
             }
         } else {
-            CalibrationExperimentMetrics.VariantMetrics observation = metrics.observation();
+            CalibrationExperimentMetrics.VariantMetrics observation = metricsSnapshot.observation();
             if (!hasSamples(observation, guardrailSamples)) {
                 return null;
             }
-            if (observation.failureRate() > config.getMaxAbsoluteFailureRate()) {
+            if (observation.failureRate() > guardrails.maxAbsoluteFailureRate()) {
                 reasons.add("observation_failure_rate_guardrail");
             }
-            if (observation.rateLimitRate() > config.getMaxAbsoluteRateLimitRate()) {
+            if (observation.rateLimitRate() > guardrails.maxAbsoluteRateLimitRate()) {
                 reasons.add("observation_rate_limit_guardrail");
             }
         }
         return reasons.isEmpty() ? null : String.join(",", reasons);
     }
-
     private CalibrationExperimentReport report(CalibrationExperimentEntity entity) {
         RelayProperties.Calibration.Experiment config = properties.getCalibration().getExperiment();
-        int guardrailSamples = Math.max(1,
-                Math.min(entity.getMinSamples(), Math.max(1, config.getMinSamplesFloor())));
         return new CalibrationExperimentReport(
                 entity.getId(), entity.getMode(), entity.getParameter(), entity.getTargetRule(),
                 entity.getBaselineValue(), entity.getCandidateValue(), entity.getCanaryPercent(),
@@ -402,10 +476,31 @@ public class CalibrationExperimentService {
                 entity.getCreatedBy(), entity.getNotes() == null ? "" : entity.getNotes(),
                 entity.getCreatedAt(), entity.getStartedAt(), entity.getEndsAt(), entity.getEndedAt(),
                 entity.getPromotedAt(), observationService.metrics(entity.getId()),
-                new CalibrationExperimentReport.Guardrails(
-                        guardrailSamples, config.getMaxFailureRateIncrease(),
-                        config.getMaxRateLimitRateIncrease(), config.getMaxAbsoluteFailureRate(),
-                        config.getMaxAbsoluteRateLimitRate(), config.getMaxLatencyIncreaseRatio()));
+                effectiveGuardrails(entity),
+                entity.getPlanId(),
+                entity.getStopOnActiveAlert() == null
+                        ? config.isDefaultStopOnActiveAlert() : entity.getStopOnActiveAlert(),
+                entity.getStopWhenMinSamplesReached() == null
+                        ? config.isDefaultStopWhenMinSamplesReached()
+                        : entity.getStopWhenMinSamplesReached());
+    }
+
+    private CalibrationExperimentReport.Guardrails effectiveGuardrails(CalibrationExperimentEntity entity) {
+        RelayProperties.Calibration.Experiment config = properties.getCalibration().getExperiment();
+        int guardrailSamples = Math.max(1,
+                Math.min(entity.getMinSamples(), Math.max(1, config.getMinSamplesFloor())));
+        return new CalibrationExperimentReport.Guardrails(
+                guardrailSamples,
+                entity.getMaxFailureRateIncrease() == null
+                        ? config.getMaxFailureRateIncrease() : entity.getMaxFailureRateIncrease(),
+                entity.getMaxRateLimitRateIncrease() == null
+                        ? config.getMaxRateLimitRateIncrease() : entity.getMaxRateLimitRateIncrease(),
+                entity.getMaxAbsoluteFailureRate() == null
+                        ? config.getMaxAbsoluteFailureRate() : entity.getMaxAbsoluteFailureRate(),
+                entity.getMaxAbsoluteRateLimitRate() == null
+                        ? config.getMaxAbsoluteRateLimitRate() : entity.getMaxAbsoluteRateLimitRate(),
+                entity.getMaxLatencyIncreaseRatio() == null
+                        ? config.getMaxLatencyIncreaseRatio() : entity.getMaxLatencyIncreaseRatio());
     }
 
     private CalibrationExperimentEntity requireExperiment(String id) {
@@ -423,6 +518,29 @@ public class CalibrationExperimentService {
         return (int) alertEvaluator.statuses().stream()
                 .filter(AlertEvaluator.AlertStatus::active)
                 .count();
+    }
+
+    private void recordStarted(CalibrationExperimentEntity entity) {
+        if (metrics == null) {
+            return;
+        }
+        try {
+            metrics.recordCalibrationExperimentStarted(entity.getId(), entity.getMode());
+        } catch (RuntimeException ignored) {
+            // Prometheus 指标是旁路能力，不能影响实验启动。
+        }
+    }
+
+    private void recordTransition(CalibrationExperimentEntity entity, String action) {
+        if (metrics == null) {
+            return;
+        }
+        try {
+            metrics.recordCalibrationExperimentTransition(entity.getId(), entity.getMode(),
+                    entity.getStatus(), entity.getOutcome(), action);
+        } catch (RuntimeException ignored) {
+            // Prometheus 指标是旁路能力，不能影响实验状态转换。
+        }
     }
 
     private String normalizeMode(String rawMode) {
@@ -446,13 +564,15 @@ public class CalibrationExperimentService {
         }
         return parameter;
     }
-
-    private Double validateCandidate(Double rawCandidate) {
+    private Double validateCandidate(Double rawCandidate, String mode) {
         if (rawCandidate == null || !Double.isFinite(rawCandidate)) {
             throw ApiException.badRequest("candidateValue 必须是有限数值");
         }
         if (rawCandidate < 0.0D) {
             throw ApiException.badRequest("candidateValue 不能小于 0");
+        }
+        if (MODE_CANARY.equals(mode) && rawCandidate > 100.0D) {
+            throw ApiException.badRequest("CANARY candidateValue 必须在 0 到 100 之间");
         }
         return rawCandidate;
     }
@@ -477,6 +597,37 @@ public class CalibrationExperimentService {
         return minSamples;
     }
 
+    private int validateCanaryPercent(Integer requestedCanaryPercent,
+                                      RelayProperties.Calibration.Experiment config) {
+        int maxPercent = Math.max(1, Math.min(100, config.getMaxCanaryPercent()));
+        int defaultPercent = Math.max(1, Math.min(maxPercent, config.getDefaultCanaryPercent()));
+        int canaryPercent = requestedCanaryPercent == null ? defaultPercent : requestedCanaryPercent;
+        if (canaryPercent < 1 || canaryPercent > maxPercent) {
+            throw ApiException.badRequest("canaryPercent 必须在 1 到 " + maxPercent + " 之间");
+        }
+        return canaryPercent;
+    }
+
+    private Double validateRateThreshold(String field, Double value) {
+        if (value == null) {
+            return null;
+        }
+        if (!Double.isFinite(value) || value < 0.0D || value > 1.0D) {
+            throw ApiException.badRequest(field + " 必须在 0 到 1 之间");
+        }
+        return value;
+    }
+
+    private Double validateLatencyRatio(Double value) {
+        if (value == null) {
+            return null;
+        }
+        if (!Double.isFinite(value) || value < 0.1D || value > 1_000.0D) {
+            throw ApiException.badRequest("maxLatencyIncreaseRatio 必须在 0.1 到 1000 之间");
+        }
+        return value;
+    }
+
     private double parseStoredCandidate(CalibrationExperimentEntity entity) {
         try {
             double value = Double.parseDouble(entity.getCandidateValue());
@@ -489,8 +640,8 @@ public class CalibrationExperimentService {
         }
     }
 
-    private boolean hasSamples(CalibrationExperimentMetrics.VariantMetrics metrics, int minimum) {
-        return metrics != null && metrics.attempts() >= Math.max(1, minimum);
+    private boolean hasSamples(CalibrationExperimentMetrics.VariantMetrics metricsSnapshot, int minimum) {
+        return metricsSnapshot != null && metricsSnapshot.attempts() >= Math.max(1, minimum);
     }
 
     private String format(double value) {

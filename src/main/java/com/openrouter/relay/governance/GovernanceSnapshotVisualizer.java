@@ -46,6 +46,9 @@ public class GovernanceSnapshotVisualizer {
                 .append(card("总行数", String.valueOf(snapshot.getTotalRows())))
                 .append(card("超期行数", String.valueOf(snapshot.getEligibleRows())))
                 .append(card("小时尝试", String.valueOf(hourly.totalAttempts())))
+                .append(card("小时 Tokens", String.valueOf(hourly.totalTokens())))
+                .append(card("估算成本(USD)", formatCost(hourly.totalCostUsd())))
+                .append(card("P95 延迟(ms)", format(hourly.latencyP95Millis())))
                 .append(card("峰值小时尝试", String.valueOf(hourly.peakHourlyAttempts())))
                 .append(card("日预测尝试", String.valueOf(trend.capacityForecast().projectedAttempts())))
                 .append(card("并发风险", trend.capacityForecast().concurrencyRisk()))
@@ -157,12 +160,19 @@ public class GovernanceSnapshotVisualizer {
         if (hourly.hourlyForecast().isEmpty()) {
             return "<p class=\"muted\">暂无预测数据。</p>";
         }
-        StringBuilder sb = new StringBuilder("<table><thead><tr><th>小时</th><th>样本</th><th>预测</th><th>下界</th><th>上界</th><th>置信度</th></tr></thead><tbody>");
+        StringBuilder sb = new StringBuilder("<table><thead><tr><th>小时</th><th>样本</th>")
+                .append("<th>尝试预测</th><th>尝试区间</th><th>Tokens预测</th><th>Tokens区间</th>")
+                .append("<th>成本预测(USD)</th><th>成本区间</th><th>置信度</th><th>区间方法</th></tr></thead><tbody>");
         for (CapacityHourlyReport.HourlyForecast item : hourly.hourlyForecast()) {
             sb.append("<tr><td>").append(esc(item.hourStart().format(HOUR))).append("</td><td>")
                     .append(item.sampleCount()).append("</td><td>").append(item.projectedAttempts())
-                    .append("</td><td>").append(item.lowerAttempts()).append("</td><td>")
-                    .append(item.upperAttempts()).append("</td><td>").append(esc(item.confidence()))
+                    .append("</td><td>").append(item.lowerAttempts()).append(" - ")
+                    .append(item.upperAttempts()).append("</td><td>").append(item.projectedTokens())
+                    .append("</td><td>").append(item.lowerTokens()).append(" - ").append(item.upperTokens())
+                    .append("</td><td>").append(formatCost(item.projectedCostUsd()))
+                    .append("</td><td>").append(formatCost(item.lowerCostUsd())).append(" - ")
+                    .append(formatCost(item.upperCostUsd())).append("</td><td>")
+                    .append(esc(item.confidence())).append("</td><td>").append(esc(item.intervalMethod()))
                     .append("</td></tr>");
         }
         return sb.append("</tbody></table>").toString();
@@ -251,6 +261,10 @@ public class GovernanceSnapshotVisualizer {
 
     private String formatRate(double value) {
         return String.format(Locale.ROOT, "%.2f%%", value * 100.0D);
+    }
+
+    private String formatCost(double value) {
+        return String.format(Locale.ROOT, "%.6f", value);
     }
 
     private String esc(String value) {

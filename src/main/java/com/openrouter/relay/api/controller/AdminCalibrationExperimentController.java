@@ -47,7 +47,11 @@ public class AdminCalibrationExperimentController {
         UserEntity admin = requireAdmin(request);
         CalibrationExperimentSpec spec = body == null ? null : new CalibrationExperimentSpec(
                 body.getMode(), body.getParameter(), body.getCandidateValue(), body.getCanaryPercent(),
-                body.getDurationMinutes(), body.getMinSamples(), body.getNotes());
+                body.getDurationMinutes(), body.getMinSamples(), body.getNotes(),
+                body.getStopWhenMinSamplesReached(), body.getStopOnActiveAlert(),
+                body.getMaxFailureRateIncrease(), body.getMaxRateLimitRateIncrease(),
+                body.getMaxAbsoluteFailureRate(), body.getMaxAbsoluteRateLimitRate(),
+                body.getMaxLatencyIncreaseRatio());
         CalibrationExperimentReport report = experimentService.start(spec, admin.getId());
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("mode", report.mode());
@@ -57,6 +61,13 @@ public class AdminCalibrationExperimentController {
         details.put("canaryPercent", report.canaryPercent());
         details.put("durationMinutes", report.durationMinutes());
         details.put("minSamples", report.minSamples());
+        details.put("stopWhenMinSamplesReached", report.stopWhenMinSamplesReached());
+        details.put("stopOnActiveAlert", report.stopOnActiveAlert());
+        details.put("maxFailureRateIncrease", report.guardrails().maxFailureRateIncrease());
+        details.put("maxRateLimitRateIncrease", report.guardrails().maxRateLimitRateIncrease());
+        details.put("maxAbsoluteFailureRate", report.guardrails().maxAbsoluteFailureRate());
+        details.put("maxAbsoluteRateLimitRate", report.guardrails().maxAbsoluteRateLimitRate());
+        details.put("maxLatencyIncreaseRatio", report.guardrails().maxLatencyIncreaseRatio());
         auditService.record(request, "calibration_experiment.start", "CALIBRATION_EXPERIMENT",
                 report.id(), details);
         return CalibrationExperimentResponse.from(report);

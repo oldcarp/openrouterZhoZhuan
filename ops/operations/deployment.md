@@ -75,7 +75,7 @@ GET /actuator/prometheus -> 200 指标
 
 ## 5. 滚动升级与回滚
 
-标准化发布、审批、自动回退与备份演练参见 [发布自动化与回滚](release-automation.md)。发布脚本通过镜像 OCI 标签、`/actuator/info` 版本、健康检查和 Prometheus 端点共同验证实例，并在失败时使用 `previous.env` 自动回退。
+上线前逐项执行 [生产上线检查清单](production-readiness.md)。标准化发布、审批、自动回退与备份演练参见 [发布自动化与回滚](release-automation.md)。发布脚本通过镜像 OCI 标签、`/actuator/info` 版本、健康检查和 Prometheus 端点共同验证实例，并在失败时使用 `previous.env` 自动回退。
 
 多实例手工滚动流程：
 

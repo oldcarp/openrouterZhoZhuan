@@ -6,6 +6,7 @@ import com.openrouter.relay.capacity.CapacityHourlyReport;
 import com.openrouter.relay.capacity.CapacityHourlyService;
 import com.openrouter.relay.config.RelayProperties;
 import com.openrouter.relay.exception.ApiException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
 public class GovernanceSnapshotService {
 
@@ -34,6 +36,7 @@ public class GovernanceSnapshotService {
     private final DataGovernanceTrendService trendService;
     private final CapacityHourlyService hourlyService;
     private final GovernanceSnapshotArchiveService archiveService;
+    private final GovernanceArchiveObjectService archiveObjectService;
     private final ObjectMapper objectMapper;
     private final RelayProperties properties;
     private final Clock clock;
@@ -44,10 +47,11 @@ public class GovernanceSnapshotService {
                                      DataGovernanceTrendService trendService,
                                      CapacityHourlyService hourlyService,
                                      GovernanceSnapshotArchiveService archiveService,
+                                     GovernanceArchiveObjectService archiveObjectService,
                                      ObjectMapper objectMapper,
                                      RelayProperties properties) {
         this(repository, governanceService, trendService, hourlyService, archiveService,
-                objectMapper, properties, Clock.systemDefaultZone());
+                archiveObjectService, objectMapper, properties, Clock.systemDefaultZone());
     }
 
     GovernanceSnapshotService(GovernanceReportSnapshotRepository repository,
@@ -58,11 +62,25 @@ public class GovernanceSnapshotService {
                               ObjectMapper objectMapper,
                               RelayProperties properties,
                               Clock clock) {
+        this(repository, governanceService, trendService, hourlyService, archiveService,
+                null, objectMapper, properties, clock);
+    }
+
+    GovernanceSnapshotService(GovernanceReportSnapshotRepository repository,
+                              DataGovernanceService governanceService,
+                              DataGovernanceTrendService trendService,
+                              CapacityHourlyService hourlyService,
+                              GovernanceSnapshotArchiveService archiveService,
+                              GovernanceArchiveObjectService archiveObjectService,
+                              ObjectMapper objectMapper,
+                              RelayProperties properties,
+                              Clock clock) {
         this.repository = repository;
         this.governanceService = governanceService;
         this.trendService = trendService;
         this.hourlyService = hourlyService;
         this.archiveService = archiveService;
+        this.archiveObjectService = archiveObjectService;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.clock = clock == null ? Clock.systemDefaultZone() : clock;
@@ -192,7 +210,15 @@ public class GovernanceSnapshotService {
         entity.setArchiveLocation(result.location());
         entity.setArchiveError(result.error());
         entity.setUpdatedAt(LocalDateTime.now(clock));
-        return repository.save(entity);
+        GovernanceReportSnapshotEntity saved = repository.save(entity);
+        if (archiveObjectService != null && result.archived()) {
+            try {
+                archiveObjectService.recordArchived(saved, payloadJson, result);
+            } catch (RuntimeException exception) {
+                log.warn("记录治理归档对象索引失败, snapshot={}", saved.getId(), exception);
+            }
+        }
+        return saved;
     }
 
     private byte[] serialize(GovernanceSnapshotPayload payload) {

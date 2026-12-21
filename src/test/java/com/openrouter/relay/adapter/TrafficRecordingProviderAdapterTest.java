@@ -5,6 +5,7 @@ import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.model.ChatRequest;
 import com.openrouter.relay.model.ChatResponse;
 import com.openrouter.relay.model.ModelInfo;
+import com.openrouter.relay.model.Usage;
 import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.traffic.ModelTrafficRecorder;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,22 @@ class TrafficRecordingProviderAdapterTest {
 
         verify(recorder).recordAttempt(eq("model-a"), eq(true), anyLong(), isNull(), isNull(),
                 eq("text"), eq("STANDARD"));
+    }
+
+    @Test
+    void recordsSuccessfulNonStreamingUsageAndEstimatedCost() {
+        ModelInfo priced = ModelInfo.builder().id("model-a").modality("text")
+                .inputCost(0.001D).outputCost(0.002D).build();
+        ChatResponse response = ChatResponse.builder()
+                .usage(Usage.builder().promptTokens(100).completionTokens(50).totalTokens(150).build())
+                .build();
+        when(delegate.chat(priced, request)).thenReturn(response);
+
+        adapter.chat(priced, request);
+
+        verify(recorder).recordAttemptWithUsage(eq("model-a"), eq(true), anyLong(), isNull(), isNull(),
+                eq("text"), eq("STANDARD"), eq(100L), eq(50L), eq(150L),
+                org.mockito.ArgumentMatchers.doubleThat(value -> Math.abs(value - 0.2D) < 1.0E-9D));
     }
 
     @Test

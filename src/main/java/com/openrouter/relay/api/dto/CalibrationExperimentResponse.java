@@ -30,6 +30,9 @@ public class CalibrationExperimentResponse {
     private final LocalDateTime endsAt;
     private final LocalDateTime endedAt;
     private final LocalDateTime promotedAt;
+    private final String planId;
+    private final boolean stopOnActiveAlert;
+    private final boolean stopWhenMinSamplesReached;
     private final MetricsResponse metrics;
     private final GuardrailsResponse guardrails;
 
@@ -55,6 +58,9 @@ public class CalibrationExperimentResponse {
                 .endsAt(report.endsAt())
                 .endedAt(report.endedAt())
                 .promotedAt(report.promotedAt())
+                .planId(report.planId())
+                .stopOnActiveAlert(report.stopOnActiveAlert())
+                .stopWhenMinSamplesReached(report.stopWhenMinSamplesReached())
                 .metrics(MetricsResponse.from(report.metrics()))
                 .guardrails(GuardrailsResponse.from(report.guardrails()))
                 .build();

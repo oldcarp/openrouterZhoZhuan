@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
@@ -88,6 +89,21 @@ public class GovernanceSnapshotArchiveService {
         return mode != null && !mode.isBlank() && !"none".equalsIgnoreCase(mode.trim());
     }
 
+    /**
+     * 读回归档对象用于校验或恢复验证；只允许访问当前配置归档范围内或配置桶中的对象。
+     */
+    public byte[] readArchivedObject(String target, String location, String objectKey, String bucket)
+            throws IOException {
+        String normalizedTarget = target == null ? "" : target.trim().toUpperCase(Locale.ROOT);
+        if ("LOCAL".equals(normalizedTarget)) {
+            return readLocalObject(location);
+        }
+        if ("S3".equals(normalizedTarget)) {
+            return readS3Object(location, objectKey, bucket);
+        }
+        throw new IOException("不支持的归档目标: " + target);
+    }
+
     private GovernanceSnapshotArchiveResult archiveLocal(GovernanceReportSnapshotEntity snapshot,
                                                           String payloadJson,
                                                           RelayProperties.Governance.Archive config) throws IOException {
@@ -101,9 +117,11 @@ public class GovernanceSnapshotArchiveService {
         if (!target.startsWith(directory)) {
             return failed("LOCAL", "归档路径越界");
         }
-        Files.writeString(target, payloadJson, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-        return new GovernanceSnapshotArchiveResult("ARCHIVED", "LOCAL", target.toString(), null);
+        byte[] body = payloadJson.getBytes(StandardCharsets.UTF_8);
+        Files.write(target, body, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE);
+        return new GovernanceSnapshotArchiveResult("ARCHIVED", "LOCAL", target.toString(), null,
+                target.getFileName().toString(), null, sha256Hex(body), body.length);
     }
 
     private GovernanceSnapshotArchiveResult archiveS3(GovernanceReportSnapshotEntity snapshot,
@@ -167,7 +185,98 @@ public class GovernanceSnapshotArchiveService {
                         + (responseBody.isBlank() ? "" : " " + truncate(responseBody, 160)));
             }
         }
-        return new GovernanceSnapshotArchiveResult("ARCHIVED", "S3", "s3://" + bucket + "/" + key, null);
+        return new GovernanceSnapshotArchiveResult("ARCHIVED", "S3", "s3://" + bucket + "/" + key, null,
+                key, bucket, payloadHash, body.length);
+    }
+
+    private byte[] readLocalObject(String location) throws IOException {
+        String configuredDirectory = properties.getGovernance().getArchive().getLocalDirectory();
+        if (configuredDirectory == null || configuredDirectory.isBlank()) {
+            throw new IOException("localDirectory 未配置");
+        }
+        Path directory = Paths.get(configuredDirectory).toAbsolutePath().normalize();
+        Path target = Paths.get(location == null ? "" : location).toAbsolutePath().normalize();
+        if (!target.startsWith(directory)) {
+            throw new IOException("归档路径越界");
+        }
+        try {
+            return Files.readAllBytes(target);
+        } catch (NoSuchFileException exception) {
+            throw new ArchiveObjectMissingException("本地归档对象不存在");
+        }
+    }
+
+    private byte[] readS3Object(String location, String objectKey, String bucketValue) throws IOException {
+        RelayProperties.Governance.Archive config = properties.getGovernance().getArchive();
+        require(config.getS3Endpoint(), "s3Endpoint");
+        require(config.getS3AccessKey(), "s3AccessKey");
+        require(config.getS3SecretKey(), "s3SecretKey");
+        String bucket = bucketValue == null || bucketValue.isBlank()
+                ? config.getS3Bucket() : bucketValue;
+        require(bucket, "s3Bucket");
+        String key = objectKey;
+        if (key == null || key.isBlank()) {
+            String prefix = "s3://" + bucket.trim() + "/";
+            if (location == null || !location.startsWith(prefix)) {
+                throw new IOException("S3 对象键缺失");
+            }
+            key = location.substring(prefix.length());
+        }
+        String region = config.getS3Region() == null || config.getS3Region().isBlank()
+                ? "us-east-1" : config.getS3Region().trim();
+        HttpUrl url = objectUrl(config.getS3Endpoint().trim(), bucket.trim(), key, config.isS3PathStyle());
+        Instant now = clock.instant();
+        String amzDate = AMZ_DATE.format(now);
+        String day = AMZ_DAY.format(now);
+        String emptyHash = sha256Hex(new byte[0]);
+        Map<String, String> headers = new TreeMap<>();
+        headers.put("host", hostHeader(url));
+        headers.put("x-amz-content-sha256", emptyHash);
+        headers.put("x-amz-date", amzDate);
+        if (config.getS3SessionToken() != null && !config.getS3SessionToken().isBlank()) {
+            headers.put("x-amz-security-token", config.getS3SessionToken().trim());
+        }
+        String signedHeaders = String.join(";", headers.keySet());
+        StringBuilder canonicalHeaders = new StringBuilder();
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            canonicalHeaders.append(entry.getKey()).append(':')
+                    .append(entry.getValue().trim().replaceAll("\\s+", " ")).append('\n');
+        }
+        String canonicalQuery = url.encodedQuery() == null ? "" : url.encodedQuery();
+        String canonicalRequest = "GET\n" + url.encodedPath() + "\n" + canonicalQuery + "\n"
+                + canonicalHeaders + "\n" + signedHeaders + "\n" + emptyHash;
+        String scope = day + "/" + region + "/s3/aws4_request";
+        String stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n"
+                + sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));
+        String signature = HexFormat.of().formatHex(hmacSha256(
+                signingKey(config.getS3SecretKey(), day, region),
+                stringToSign.getBytes(StandardCharsets.UTF_8)));
+        String authorization = "AWS4-HMAC-SHA256 Credential=" + config.getS3AccessKey().trim() + "/" + scope
+                + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
+        Request.Builder builder = new Request.Builder()
+                .url(url)
+                .get()
+                .header("Authorization", authorization)
+                .header("x-amz-content-sha256", emptyHash)
+                .header("x-amz-date", amzDate);
+        if (config.getS3SessionToken() != null && !config.getS3SessionToken().isBlank()) {
+            builder.header("x-amz-security-token", config.getS3SessionToken().trim());
+        }
+        try (Response response = archiveClient.newCall(builder.build()).execute()) {
+            if (response.code() == 404) {
+                throw new ArchiveObjectMissingException("S3 归档对象不存在");
+            }
+            if (!response.isSuccessful()) {
+                throw new IOException("S3 读取归档对象失败: HTTP " + response.code());
+            }
+            return response.body() == null ? new byte[0] : response.body().bytes();
+        }
+    }
+
+    public static class ArchiveObjectMissingException extends IOException {
+        public ArchiveObjectMissingException(String message) {
+            super(message);
+        }
     }
 
     private HttpUrl objectUrl(String endpointValue, String bucket, String key,

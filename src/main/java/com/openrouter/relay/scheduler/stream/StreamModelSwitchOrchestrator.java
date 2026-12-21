@@ -299,6 +299,7 @@ public class StreamModelSwitchOrchestrator {
         private String upstreamModel;
         private boolean switched;
         private boolean translated;
+        private boolean usageReported;
         private StreamChunk.Usage usage;
         private Integer quotaUsed;
         private Integer quotaLimit;
@@ -317,6 +318,7 @@ public class StreamModelSwitchOrchestrator {
             this.translated = translated;
             if (!started.get()) {
                 this.upstreamModel = null;
+                this.usageReported = false;
                 this.usage = null;
                 this.quotaUsed = null;
                 this.quotaLimit = null;
@@ -420,7 +422,9 @@ public class StreamModelSwitchOrchestrator {
                         .completionTokens(usageNode.path("completion_tokens").asInt(0))
                         .totalTokens(usageNode.path("total_tokens").asInt(0))
                         .build();
-                if (relayListener != null && modelUsed != null) {
+                if (relayListener != null && modelUsed != null && !usageReported
+                        && usage.getTotalTokens() != null && usage.getTotalTokens() > 0) {
+                    usageReported = true;
                     QuotaSnapshot snapshot = relayListener.recordUsage(modelUsed, usage);
                     if (snapshot != null) {
                         quotaUsed = snapshot.getUsed();

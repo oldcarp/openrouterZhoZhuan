@@ -77,7 +77,11 @@ public enum GovernanceDataset {
                     "total_latency_millis", "max_latency_millis", "last_updated_at");
             case TRAFFIC_HOURLY -> java.util.List.of("id", "model_id", "pool", "request_type", "hour_start",
                     "attempts", "successes", "failures", "rate_limited", "region_blocked", "timeouts",
-                    "total_latency_millis", "max_latency_millis", "last_updated_at");
+                    "total_latency_millis", "max_latency_millis", "prompt_tokens", "completion_tokens",
+                    "total_tokens", "usage_samples", "total_cost_usd", "latency_le_100", "latency_le_250",
+                    "latency_le_500", "latency_le_1000", "latency_le_2000", "latency_le_5000",
+                    "latency_le_10000", "latency_le_30000", "latency_le_60000", "latency_gt_60000",
+                    "last_updated_at");
             case QUOTA -> java.util.List.of("id", "api_key_id", "model_id", "date", "used_tokens",
                     "token_limit", "request_window_used", "request_window_limit");
             case OPERATIONS_EVENT -> java.util.List.of("id", "event_type", "status", "source",

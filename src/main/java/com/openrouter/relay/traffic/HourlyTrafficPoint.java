@@ -10,8 +10,25 @@ public record HourlyTrafficPoint(
         long rateLimited,
         long regionBlocked,
         long timeouts,
-        long totalLatencyMillis
+        long totalLatencyMillis,
+        long maxLatencyMillis,
+        long promptTokens,
+        long completionTokens,
+        long totalTokens,
+        long usageSamples,
+        double totalCostUsd,
+        HourlyLatencyHistogram latencyHistogram
 ) {
+    public HourlyTrafficPoint {
+        latencyHistogram = latencyHistogram == null ? HourlyLatencyHistogram.EMPTY : latencyHistogram;
+    }
+
+    public HourlyTrafficPoint(LocalDateTime hourStart, long attempts, long successes, long failures,
+                              long rateLimited, long regionBlocked, long timeouts, long totalLatencyMillis) {
+        this(hourStart, attempts, successes, failures, rateLimited, regionBlocked, timeouts,
+                totalLatencyMillis, 0L, 0L, 0L, 0L, 0L, 0.0D, HourlyLatencyHistogram.EMPTY);
+    }
+
     public HourlyTrafficPoint plus(HourlyTrafficPoint other) {
         if (other == null) {
             return this;
@@ -23,6 +40,13 @@ public record HourlyTrafficPoint(
                 rateLimited + other.rateLimited,
                 regionBlocked + other.regionBlocked,
                 timeouts + other.timeouts,
-                totalLatencyMillis + other.totalLatencyMillis);
+                totalLatencyMillis + other.totalLatencyMillis,
+                Math.max(maxLatencyMillis, other.maxLatencyMillis),
+                promptTokens + other.promptTokens,
+                completionTokens + other.completionTokens,
+                totalTokens + other.totalTokens,
+                usageSamples + other.usageSamples,
+                totalCostUsd + other.totalCostUsd,
+                latencyHistogram.plus(other.latencyHistogram));
     }
 }

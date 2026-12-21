@@ -1,5 +1,6 @@
 package com.openrouter.relay.calibration;
 
+import com.openrouter.relay.metrics.RelayMetrics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
@@ -23,16 +24,24 @@ public class CalibrationExperimentObservationService implements CalibrationExper
 
     private final JdbcTemplate jdbcTemplate;
     private final CalibrationExperimentMetricRepository repository;
+    private final RelayMetrics metrics;
 
     @Autowired
     public CalibrationExperimentObservationService(JdbcTemplate jdbcTemplate,
-                                                   CalibrationExperimentMetricRepository repository) {
+                                                   CalibrationExperimentMetricRepository repository,
+                                                   RelayMetrics metrics) {
         this.jdbcTemplate = jdbcTemplate;
         this.repository = repository;
+        this.metrics = metrics;
+    }
+
+    public CalibrationExperimentObservationService(JdbcTemplate jdbcTemplate,
+                                                   CalibrationExperimentMetricRepository repository) {
+        this(jdbcTemplate, repository, null);
     }
 
     public CalibrationExperimentObservationService(CalibrationExperimentMetricRepository repository) {
-        this(null, repository);
+        this(null, repository, null);
     }
 
     @Override
@@ -45,6 +54,7 @@ public class CalibrationExperimentObservationService implements CalibrationExper
         long safeLatency = Math.max(0L, latencyMillis);
         boolean rateLimited = (upstreamStatus != null && upstreamStatus == 429)
                 || "rate_limited".equalsIgnoreCase(errorCode);
+        recordPrometheus(experimentId, normalizedVariant, success, safeLatency, rateLimited);
         LocalDate today = LocalDate.now();
         try {
             if (jdbcTemplate != null) {
@@ -85,6 +95,20 @@ public class CalibrationExperimentObservationService implements CalibrationExper
                 toMetrics(CalibrationExperimentConstants.VARIANT_CONTROL, control),
                 toMetrics(CalibrationExperimentConstants.VARIANT_TREATMENT, treatment),
                 toMetrics(CalibrationExperimentConstants.VARIANT_OBSERVATION, observation));
+    }
+
+    private void recordPrometheus(String experimentId, String variant, boolean success,
+                                  long latencyMillis, boolean rateLimited) {
+        if (metrics == null) {
+            return;
+        }
+        try {
+            metrics.recordCalibrationExperimentAttempt(experimentId, variant,
+                    success, latencyMillis, rateLimited);
+        } catch (RuntimeException exception) {
+            log.debug("failed to record calibration experiment Prometheus metric, experiment={}",
+                    experimentId, exception);
+        }
     }
 
     private void recordAtomically(String experimentId, String variant, LocalDate date,

@@ -76,6 +76,31 @@ class AuthServiceTest {
         assertThat(savedUser.get().getTenantId()).isEqualTo("default");
     }
     @Test
+    void createsOrReusesConfiguredLocalCompatibilityKey() {
+        when(apiKeyRepository.findByKeyHash(any())).thenReturn(Optional.empty());
+        when(userRepository.findByUsernameIgnoreCase("local-compat")).thenReturn(Optional.empty());
+        when(userRepository.save(any(UserEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(apiKeyRepository.save(any(ApiKeyEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ApiKeyEntity created = authService.ensureStaticKey("local-compat", "ork_static_token", "local");
+
+        assertThat(created.getKeyHash()).hasSize(64);
+        assertThat(created.getPrefix()).isEqualTo("ork_static_token");
+        assertThat(created.isEnabled()).isTrue();
+        assertThat(created.getUserId()).isNotBlank();
+        verify(userRepository).save(any(UserEntity.class));
+
+        ApiKeyEntity existing = new ApiKeyEntity();
+        existing.setId("existing-key");
+        existing.setUserId("existing-user");
+        existing.setEnabled(false);
+        when(apiKeyRepository.findByKeyHash(any())).thenReturn(Optional.of(existing));
+        ApiKeyEntity reused = authService.ensureStaticKey("local-compat", "ork_static_token", "local");
+        assertThat(reused).isSameAs(existing);
+        assertThat(reused.isEnabled()).isTrue();
+    }
+
+    @Test
     void rejectsExpiredApiKeyDuringAuthentication() {
         ApiKeyEntity expired = new ApiKeyEntity();
         expired.setId("key-expired");

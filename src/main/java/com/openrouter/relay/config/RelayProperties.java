@@ -26,6 +26,23 @@ public class RelayProperties {
     private final Capacity capacity = new Capacity();
     private final Governance governance = new Governance();
     private final Calibration calibration = new Calibration();
+    private final Storage storage = new Storage();
+    private final Compat compat = new Compat();
+
+    @Getter
+    @Setter
+    public static class Storage {
+        private String dataDirectory = "data";
+    }
+
+    @Getter
+    @Setter
+    public static class Compat {
+        private String localToken = "";
+        private String localUsername = "local-compat";
+        private boolean anonymousLoopback = true;
+        private boolean autoRouteUnknownModels = true;
+    }
 
     @Getter
     @Setter
@@ -125,6 +142,8 @@ public class RelayProperties {
         private int hourlyHistoryMaxDays = 30;
         private int hourlyForecastDefaultHorizonHours = 24;
         private int hourlyForecastMaxHorizonHours = 168;
+        private int hourlyForecastCalibrationMinSamples = 12;
+        private double hourlyForecastMaxZ = 6.0D;
     }
     @Getter
     @Setter
@@ -173,6 +192,13 @@ public class RelayProperties {
             private String s3SessionToken = "";
             private boolean s3PathStyle = true;
             private long timeoutMillis = 10_000L;
+            private int lifecycleRetentionDays = 365;
+            private String s3LifecycleRuleId = "openrouter-relay-archive-lifecycle";
+            private boolean verificationEnabled = true;
+            private long verificationIntervalMillis = 86_400_000L;
+            private long verificationInitialDelayMillis = 300_000L;
+            private int verificationBatchSize = 20;
+            private boolean restoreVerificationEnabled = true;
         }
     }
     @Getter
@@ -190,8 +216,11 @@ public class RelayProperties {
             private int maxDurationMinutes = 1_440;
             private int defaultCanaryPercent = 10;
             private int maxCanaryPercent = 25;
+            private int maxPlanLeadDays = 30;
             private int defaultMinSamples = 100;
             private int minSamplesFloor = 5;
+            private boolean defaultStopOnActiveAlert = true;
+            private boolean defaultStopWhenMinSamplesReached = false;
             private double maxFailureRateIncrease = 0.05D;
             private double maxRateLimitRateIncrease = 0.03D;
             private double maxAbsoluteFailureRate = 0.20D;

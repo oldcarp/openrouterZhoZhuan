@@ -137,6 +137,40 @@ class ModelTrafficStatsServiceTest {
     }
 
     @Test
+    void recordsHourlyTokensCostAndLatencyHistogramWithStreamingUsageUpdate() {
+        ModelTrafficStatsService hourlyService =
+                new ModelTrafficStatsService(repository, null, hourlyRepository, properties);
+
+        hourlyService.recordAttemptWithUsage("model-usage", true, 120L, null, null,
+                "text", "TOOL_CALL", 100L, 50L, 150L, 0.015D);
+        hourlyService.recordAttempt("model-usage", false, 900L, "timeout", 504,
+                "text", "TOOL_CALL");
+        hourlyService.recordUsage("model-usage", "text", "TOOL_CALL",
+                40L, 10L, 50L, 0.005D);
+
+        ModelTrafficHourlyEntity stored = hourlyStored.values().iterator().next();
+        assertThat(stored.getAttempts()).isEqualTo(2L);
+        assertThat(stored.getPromptTokens()).isEqualTo(140L);
+        assertThat(stored.getCompletionTokens()).isEqualTo(60L);
+        assertThat(stored.getTotalTokens()).isEqualTo(200L);
+        assertThat(stored.getUsageSamples()).isEqualTo(2L);
+        assertThat(stored.getTotalCostUsd()).isBetween(0.0199D, 0.0201D);
+        assertThat(stored.getLatencyLe250()).isEqualTo(1L);
+        assertThat(stored.getLatencyLe1000()).isEqualTo(1L);
+
+        List<HourlyTrafficPoint> points = hourlyService.hourlyTraffic(1);
+        assertThat(points).singleElement().satisfies(point -> {
+            assertThat(point.promptTokens()).isEqualTo(140L);
+            assertThat(point.completionTokens()).isEqualTo(60L);
+            assertThat(point.totalTokens()).isEqualTo(200L);
+            assertThat(point.usageSamples()).isEqualTo(2L);
+            assertThat(point.totalCostUsd()).isBetween(0.0199D, 0.0201D);
+            assertThat(point.maxLatencyMillis()).isEqualTo(900L);
+            assertThat(point.latencyHistogram().sampleCount()).isEqualTo(2L);
+        });
+    }
+
+    @Test
     void trafficScoreFallsBackToNeutralWhenProfileStorageFails() {
         when(repository.findByDateGreaterThanEqual(any())).thenThrow(new IllegalStateException("db unavailable"));
 

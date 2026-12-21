@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GovernanceSnapshotServiceTest {
@@ -87,6 +88,22 @@ class GovernanceSnapshotServiceTest {
         assertThat(payload.trendReport().currentPeriod().get(0).trafficAttempts()).isEqualTo(7);
         assertThat(payload.hourlyCapacity().totalAttempts()).isEqualTo(100);
         assertThat(service.rawPayload(snapshot).path("governanceReport").isObject()).isTrue();
+    }
+
+    @Test
+    void recordsArchiveObjectIndexAfterSuccessfulArchive() {
+        when(governanceService.report()).thenReturn(report(10, 2, 5));
+        when(trendService.report(14, 7)).thenReturn(trend(7, 70));
+        when(hourlyService.report(7, 24)).thenReturn(hourly(100));
+        GovernanceArchiveObjectService indexService = mock(GovernanceArchiveObjectService.class);
+        GovernanceSnapshotService indexedService = new GovernanceSnapshotService(repository,
+                governanceService, trendService, hourlyService, archiveService, indexService,
+                objectMapper, properties, clock);
+
+        GovernanceReportSnapshotEntity snapshot = indexedService.create("MANUAL");
+
+        verify(indexService).recordArchived(eq(snapshot), anyString(), any());
+        assertThat(snapshot.getArchiveStatus()).isEqualTo("ARCHIVED");
     }
 
     @Test

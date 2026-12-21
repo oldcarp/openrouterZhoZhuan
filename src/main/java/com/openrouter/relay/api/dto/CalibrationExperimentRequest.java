@@ -13,4 +13,11 @@ public class CalibrationExperimentRequest {
     private Integer durationMinutes;
     private Integer minSamples;
     private String notes;
+    private Boolean stopWhenMinSamplesReached;
+    private Boolean stopOnActiveAlert;
+    private Double maxFailureRateIncrease;
+    private Double maxRateLimitRateIncrease;
+    private Double maxAbsoluteFailureRate;
+    private Double maxAbsoluteRateLimitRate;
+    private Double maxLatencyIncreaseRatio;
 }

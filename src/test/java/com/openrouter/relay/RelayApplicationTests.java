@@ -7,6 +7,10 @@ import com.openrouter.relay.capacity.CapacityHourlyService;
 import com.openrouter.relay.calibration.CalibrationExperimentEntity;
 import com.openrouter.relay.calibration.CalibrationExperimentEvaluation;
 import com.openrouter.relay.calibration.CalibrationExperimentObservationService;
+import com.openrouter.relay.calibration.CalibrationExperimentPlanReport;
+import com.openrouter.relay.calibration.CalibrationExperimentPlanRepository;
+import com.openrouter.relay.calibration.CalibrationExperimentPlanService;
+import com.openrouter.relay.calibration.CalibrationExperimentPlanSpec;
 import com.openrouter.relay.calibration.CalibrationExperimentReport;
 import com.openrouter.relay.calibration.CalibrationExperimentRepository;
 import com.openrouter.relay.calibration.CalibrationExperimentService;
@@ -16,6 +20,13 @@ import com.openrouter.relay.calibration.ThresholdCalibrationService;
 import com.openrouter.relay.capacity.CapacityForecastReport;
 import com.openrouter.relay.capacity.CapacityForecastService;
 import com.openrouter.relay.capacity.CapacityReport;
+import com.openrouter.relay.config.RelayProperties;
+import com.openrouter.relay.governance.GovernanceArchiveObjectEntity;
+import com.openrouter.relay.governance.GovernanceArchiveObjectRepository;
+import com.openrouter.relay.governance.GovernanceArchiveObjectService;
+import com.openrouter.relay.governance.GovernanceArchiveVerificationResult;
+import com.openrouter.relay.governance.GovernanceSnapshotArchiveResult;
+import com.openrouter.relay.governance.GovernanceSnapshotArchiveService;
 import com.openrouter.relay.governance.DataGovernanceExportService;
 import com.openrouter.relay.governance.DataGovernanceService;
 import com.openrouter.relay.governance.DataGovernanceTrendService;
@@ -81,6 +92,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 
 import java.time.LocalDateTime;
@@ -204,6 +217,24 @@ class RelayApplicationTests {
 
     @Autowired
     private CalibrationExperimentRepository calibrationExperimentRepository;
+
+    @Autowired
+    private CalibrationExperimentPlanService calibrationExperimentPlanService;
+
+    @Autowired
+    private CalibrationExperimentPlanRepository calibrationExperimentPlanRepository;
+
+    @Autowired
+    private RelayProperties relayProperties;
+
+    @Autowired
+    private GovernanceSnapshotArchiveService governanceSnapshotArchiveService;
+
+    @Autowired
+    private GovernanceArchiveObjectService governanceArchiveObjectService;
+
+    @Autowired
+    private GovernanceArchiveObjectRepository governanceArchiveObjectRepository;
 
     @Test
     void contextLoadsAndModelRegistrySeedsDefaults() {
@@ -680,6 +711,40 @@ class RelayApplicationTests {
     }
 
     @Test
+    void persistsHourlyTokensCostLatencyHistogramAndExportsNewColumns() {
+        String modelId = "hourly-usage-" + UUID.randomUUID().toString().substring(0, 8);
+        trafficStatsService.recordAttemptWithUsage(modelId, true, 120L, null, null,
+                "text", "TOOL_CALL", 100L, 50L, 150L, 0.015D);
+        trafficStatsService.recordUsage(modelId, "text", "TOOL_CALL", 40L, 10L, 50L, 0.005D);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT attempts, prompt_tokens, completion_tokens, total_tokens, usage_samples, "
+                        + "total_cost_usd, latency_le_250 FROM model_traffic_hourly WHERE model_id = ?",
+                modelId);
+        assertThat(((Number) row.get("attempts")).longValue()).isEqualTo(1L);
+        assertThat(((Number) row.get("prompt_tokens")).longValue()).isEqualTo(140L);
+        assertThat(((Number) row.get("completion_tokens")).longValue()).isEqualTo(60L);
+        assertThat(((Number) row.get("total_tokens")).longValue()).isEqualTo(200L);
+        assertThat(((Number) row.get("usage_samples")).longValue()).isEqualTo(2L);
+        assertThat(((Number) row.get("total_cost_usd")).doubleValue()).isBetween(0.019D, 0.021D);
+        assertThat(((Number) row.get("latency_le_250")).longValue()).isEqualTo(1L);
+
+        CapacityHourlyReport report = capacityHourlyService.report(1, 2);
+        assertThat(report.intervalCalibrations()).hasSize(3);
+        assertThat(report.totalTokens()).isGreaterThanOrEqualTo(200L);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        long exported = dataGovernanceExportService.export("traffic_hourly",
+                LocalDate.now(), LocalDate.now(), 10000, "jsonl", output);
+        assertThat(exported).isGreaterThanOrEqualTo(1L);
+        assertThat(output.toString(StandardCharsets.UTF_8))
+                .contains(modelId)
+                .contains("\"prompt_tokens\":\"140\"")
+                .contains("\"total_tokens\":\"200\"")
+                .contains("\"latency_le_250\":\"1\"");
+    }
+
+    @Test
     void buildsHourlyTrafficProfileAndForecastFromRealTable() {
         String modelId = "hourly-model-" + UUID.randomUUID().toString().substring(0, 8);
         trafficStatsService.recordAttempt(modelId, true, 120L, null, null, "text", "TOOL_CALL");
@@ -705,6 +770,100 @@ class RelayApplicationTests {
                 .contains("\"pool\":\"text\"")
                 .contains("\"request_type\":\"TOOL_CALL\"")
                 .contains("\"hour_start\"");
+    }
+
+    @Test
+    void indexesLocalArchiveObjectVerifiesChecksumAndRestoresFromDisk() throws Exception {
+        RelayProperties.Governance.Archive archive = relayProperties.getGovernance().getArchive();
+        String originalMode = archive.getMode();
+        String originalDirectory = archive.getLocalDirectory();
+        int originalRetention = archive.getLifecycleRetentionDays();
+        Path directory = Path.of("target", "archive-index-" + UUID.randomUUID().toString().substring(0, 8));
+        Files.createDirectories(directory);
+        String payload = "{\"governanceReport\":{},\"trendReport\":{},\"hourlyCapacity\":{}}";
+        GovernanceReportSnapshotEntity snapshot = new GovernanceReportSnapshotEntity();
+        snapshot.setId("archive-snap-" + UUID.randomUUID().toString().substring(0, 8));
+        snapshot.setGeneratedAt(LocalDateTime.now());
+        String objectId = null;
+        try {
+            archive.setMode("local");
+            archive.setLocalDirectory(directory.toAbsolutePath().toString());
+            archive.setLifecycleRetentionDays(30);
+            GovernanceSnapshotArchiveResult archived =
+                    governanceSnapshotArchiveService.archive(snapshot, payload);
+            assertThat(archived.archived()).isTrue();
+            GovernanceArchiveObjectEntity indexed = governanceArchiveObjectService
+                    .recordArchived(snapshot, payload, archived).orElseThrow();
+            objectId = indexed.getId();
+            assertThat(governanceArchiveObjectRepository.findById(objectId)).isPresent();
+            assertThat(indexed.getChecksumSha256()).hasSize(64);
+            assertThat(indexed.getLifecyclePolicy()).isEqualTo("local-retain-30d");
+            assertThat(indexed.getLifecycleExpiresAt())
+                    .isEqualTo(indexed.getArchivedAt().plusDays(30));
+
+            GovernanceArchiveVerificationResult verified =
+                    governanceArchiveObjectService.restoreVerify(objectId);
+            assertThat(verified.status()).isEqualTo("VERIFIED");
+            assertThat(verified.checksumMatches()).isTrue();
+            assertThat(verified.sizeMatches()).isTrue();
+            assertThat(verified.restoreRequested()).isTrue();
+            assertThat(verified.restoreVerified()).isTrue();
+            GovernanceArchiveObjectEntity stored =
+                    governanceArchiveObjectRepository.findById(objectId).orElseThrow();
+            assertThat(stored.getVerificationCount()).isEqualTo(1);
+            assertThat(stored.getRestoreStatus()).isEqualTo("VERIFIED");
+            assertThat(stored.getLastRestoreVerifiedAt()).isNotNull();
+        } finally {
+            archive.setMode(originalMode);
+            archive.setLocalDirectory(originalDirectory);
+            archive.setLifecycleRetentionDays(originalRetention);
+            if (objectId != null) {
+                governanceArchiveObjectRepository.deleteById(objectId);
+            }
+            Files.deleteIfExists(directory.resolve("governance-snapshot-placeholder"));
+            if (Files.isDirectory(directory)) {
+                try (var entries = Files.list(directory)) {
+                    for (Path entry : entries.toList()) {
+                        Files.deleteIfExists(entry);
+                    }
+                }
+                Files.deleteIfExists(directory);
+            }
+        }
+    }
+
+    @Test
+    void persistsScheduledCalibrationPlanAndRunsItThroughWorker() {
+        LocalDateTime scheduledAt = LocalDateTime.now().plusHours(1);
+        CalibrationExperimentPlanReport created = calibrationExperimentPlanService.create(
+                new CalibrationExperimentPlanSpec("OBSERVATION", "relay.alert.minimum-samples",
+                        20.0D, null, 60, 5, "integration plan", true, true,
+                        null, null, 0.15D, null, null, scheduledAt),
+                "integration-admin");
+        assertThat(created.status()).isEqualTo("PENDING");
+        assertThat(calibrationExperimentPlanRepository.findById(created.id())).isPresent();
+
+        var stored = calibrationExperimentPlanRepository.findById(created.id()).orElseThrow();
+        stored.setScheduledAt(LocalDateTime.now().minusSeconds(1));
+        calibrationExperimentPlanRepository.save(stored);
+
+        var results = calibrationExperimentPlanService.runDue();
+        assertThat(results).filteredOn(result -> created.id().equals(result.planId()))
+                .singleElement()
+                .satisfies(result -> assertThat(result.action()).isEqualTo("STARTED"));
+
+        CalibrationExperimentPlanReport running = calibrationExperimentPlanService.get(created.id());
+        assertThat(running.status()).isEqualTo("RUNNING");
+        assertThat(running.experiment()).isNotNull();
+        assertThat(running.experiment().planId()).isEqualTo(created.id());
+        try {
+            calibrationExperimentService.stop(running.experimentId(), "integration cleanup");
+        } finally {
+            CalibrationExperimentPlanReport finished = calibrationExperimentPlanService.get(created.id());
+            assertThat(finished.status()).isEqualTo("CANCELLED");
+            assertThat(finished.experiment()).isNotNull();
+            assertThat(finished.experiment().status()).isEqualTo("CANCELLED");
+        }
     }
 
     @Test

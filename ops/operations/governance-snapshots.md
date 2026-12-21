@@ -10,6 +10,9 @@
 - 原始 JSON 下载。
 - 可插拔归档：本地目录或 S3 兼容对象存储；归档失败不丢弃数据库快照，可手动重试。
 - 自动任务审计；归档失败或任务异常写入运维事件，供校准/告警链路使用。
+- 本地/S3 归档对象索引：记录对象键、桶、SHA-256、大小、校验状态、恢复验证状态和生命周期到期时间。
+- 定时归档校验与恢复解析：真实读回本地文件或用 SigV4 GET 读取 S3 对象，校验大小/校验和并解析治理快照结构。
+- 生命周期策略联动：按归档前缀和保留天数生成 S3 lifecycle 规则预览，同时在索引中标记 `ACTIVE/EXPIRED/FOREVER`；应用不会自动删除 S3 对象。
 
 ## 2. 管理员接口
 
@@ -21,6 +24,14 @@ GET  /v1/admin/governance/snapshots/diff?from={id}&to={id}
 GET  /v1/admin/governance/snapshots/{id}/visualize
 GET  /v1/admin/governance/snapshots/{id}/download
 POST /v1/admin/governance/snapshots/{id}/archive
+
+GET  /v1/admin/governance/archive-objects?target=&verificationStatus=&restoreStatus=&lifecycleState=&snapshotId=&limit=
+GET  /v1/admin/governance/archive-objects/stats
+GET  /v1/admin/governance/archive-objects/lifecycle-policy
+GET  /v1/admin/governance/archive-objects/{id}
+POST /v1/admin/governance/archive-objects/{id}/verify
+POST /v1/admin/governance/archive-objects/{id}/restore-verify
+POST /v1/admin/governance/archive-objects/verify-batch?limit=
 ```
 
 说明：
@@ -31,7 +42,10 @@ POST /v1/admin/governance/snapshots/{id}/archive
 - `visualize` 返回 `text/html;charset=UTF-8`，使用内联 CSS/SVG，输出 CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:` 与 `X-Content-Type-Options: nosniff`。
 - `download` 返回原始快照 JSON 文件。
 - `archive` 对已存载荷重试当前配置的本地/S3 归档。
-- 全部接口仅管理员可访问，普通用户返回 403。
+- 归档对象列表支持 `target`、`verificationStatus`、`restoreStatus`、`lifecycleState`、`snapshotId` 和 `limit` 过滤；`limit` 上限 100。
+- `verify` 真实读回对象并比较大小和 SHA-256；`restore-verify` 在完整性校验后再验证载荷可作为治理快照 JSON 解析。
+- `lifecycle-policy` 仅输出与当前归档前缀/保留天数一致的 S3 lifecycle 规则预览和对象数量，不包含任何 S3 凭据，也不会调用对象存储修改桶配置。
+- 全部接口仅管理员可访问，普通用户返回 403；校验与批量校验写入管理审计。
 
 ## 3. 快照载荷
 
@@ -43,6 +57,16 @@ POST /v1/admin/governance/snapshots/{id}/archive
 - 归档状态、目标、位置、错误。
 - 载荷 SHA-256、字节大小、原始 JSON。
 - 创建/更新时间。
+
+归档对象索引表 `governance_archive_objects` 保存：
+
+- 确定性的对象 ID（由 snapshot ID、target 和 location 计算 SHA-256）、snapshot ID、target、location、objectKey、bucket。
+- 期望 SHA-256、字节大小、归档时间。
+- `verificationStatus`：`UNVERIFIED` / `VERIFIED` / `MISSING` / `CORRUPTED` / `FAILED`，以及校验方法、最近校验时间、次数、错误。
+- `restoreStatus`：`UNVERIFIED` / `VERIFIED` / `FAILED`，以及最近恢复验证时间与次数。
+- `lifecyclePolicy`、`lifecycleRetentionDays`、`lifecycleExpiresAt`。
+
+同一 snapshot/target/location 重试会复用索引行；校验和变化时重置校验/恢复状态。该索引与 `governance_report_snapshots` 相互独立，数据库快照清理不会删除外部对象，也不会删除仍在跟踪外部对象的索引行。
 
 载荷结构：
 
@@ -102,7 +126,28 @@ relay.governance.archive.timeout-millis=10000
 
 归档默认 `mode=none`，此时快照仍完整落库，状态为 `DISABLED/NONE`。生产启用前应确认目标桶权限、生命周期和网络连通性。
 
-## 6. 可视化
+## 6. 归档对象校验与生命周期
+
+### 6.1 定时校验与恢复验证
+
+`GovernanceArchiveVerificationScheduler` 默认每日执行，使用分布式任务租约 `governance-archive-verification` 保证多实例单实例执行。
+
+- 优先选择从未校验的 `UNVERIFIED` 对象，再按 `lastVerifiedAt` 最旧对象补足批次。
+- 本地对象：规范化路径后确认仍在 `local-directory` 内，再读取文件计算 SHA-256。
+- S3 对象：使用 SigV4 GET 读取对象；404 标记 `MISSING`，非 2xx 标记 `FAILED`。
+- 大小或 SHA-256 不一致标记 `CORRUPTED`；一致标记 `VERIFIED`。
+- 开启 `restore-verification-enabled` 时，再解析 JSON 并确认包含 `governanceReport/trendReport/hourlyCapacity`，成功时 `restoreStatus=VERIFIED`。
+- 每批写入 `governance.archive_objects.verify_batch` 审计；存在损坏/缺失/失败或恢复失败时写入 `governance_archive_verification_failed` 运维事件。
+- 手动接口可立即执行单对象校验、恢复验证或按 limit 执行批次。
+
+### 6.2 生命周期策略联动
+
+- 归档时按 `lifecycle-retention-days` 计算 `lifecycleExpiresAt`：`0` 表示永久保留（`FOREVER`），未到期为 `ACTIVE`，到期后为 `EXPIRED`。
+- `lifecycle-policy` 返回同一保留天数、S3 bucket/prefix 和 `s3-lifecycle-rule-id` 生成的规则预览。生产环境应由基础设施自动化把该规则应用到目标桶；本应用不自行修改桶生命周期。
+- 本地对象同样在索引中标记到期状态，便于运维巡检；应用不会自动删除本地或 S3 对象。
+- 数据库快照清理、归档索引和外部对象生命周期是三个独立层次：清理 `governance_snapshot` 只删数据库快照；索引继续跟踪外部对象及校验状态；外部对象删除由本地运维或 S3 lifecycle 独立执行。
+
+## 7. 可视化
 
 HTML 报告由 `GovernanceSnapshotVisualizer` 服务端生成，包含：
 
@@ -115,7 +160,7 @@ HTML 报告由 `GovernanceSnapshotVisualizer` 服务端生成，包含：
 
 所有动态文本经过 HTML 转义；页面不含 JavaScript 或外部资源引用。
 
-## 7. 配置
+## 8. 配置
 
 ```properties
 relay.governance.snapshot-retention-days=180
@@ -137,12 +182,21 @@ relay.governance.archive.s3-secret-key=${GOVERNANCE_S3_SECRET_KEY:}
 relay.governance.archive.s3-session-token=${GOVERNANCE_S3_SESSION_TOKEN:}
 relay.governance.archive.s3-path-style=true
 relay.governance.archive.timeout-millis=10000
+relay.governance.archive.lifecycle-retention-days=365
+relay.governance.archive.s3-lifecycle-rule-id=openrouter-relay-archive-lifecycle
+relay.governance.archive.verification-enabled=true
+relay.governance.archive.verification-interval-millis=86400000
+relay.governance.archive.verification-initial-delay-millis=300000
+relay.governance.archive.verification-batch-size=20
+relay.governance.archive.restore-verification-enabled=true
 ```
 
-## 8. 边界与运维要求
+## 9. 边界与运维要求
 
 - 快照包含聚合数据但仍可能包含模型 ID、流量结构和内部运维信息；数据库、本地归档与对象存储都应按内部数据保护。
-- 数据治理清理只删除数据库中的过期快照元数据与载荷，不会删除本地或 S3 中已归档文件；外部对象生命周期需单独配置。
+- 数据治理清理只删除数据库中的过期快照元数据与载荷，不会删除本地或 S3 中已归档文件，也不会删除归档对象索引；外部对象生命周期需单独配置。
+- 修改 `local-directory` 后，旧路径不在当前配置目录内会被校验拒绝并标记 `FAILED`；升级前应先确认目录不变或保留原路径。
+- 生命周期策略接口只生成预览，不调用 S3 PutBucketLifecycleConfiguration；需要由 IaC/云控制台按同一 prefix 和 retention days 应用并审计。
 - 归档失败不会回滚已创建的快照；可修复目标后调用 `archive` 重试，或下载 JSON 人工归档。
 - S3 归档为单次 PUT，不支持分片上传；超大快照或慢网络需调高 `timeout-millis`。
 - 归档默认关闭（`mode=none`）；启用 S3 时必须通过 Secret Manager/环境变量提供凭据，不写入配置文件或镜像。

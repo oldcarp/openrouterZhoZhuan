@@ -28,6 +28,8 @@ import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator.Upstr
 import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionConversationManager.SessionTurn;
 import com.openrouter.relay.session.SessionStore;
+import com.openrouter.relay.traffic.ModelTrafficRecorder;
+import com.openrouter.relay.traffic.ModelUsageCostCalculator;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -63,6 +65,7 @@ public class ChatController {
     private final CalibrationExperimentAssigner experimentAssigner;
     private final ModalityDetector modalityDetector = new ModalityDetector();
     private final ContextTrimmer contextTrimmer = new ContextTrimmer();
+    private ModelTrafficRecorder trafficRecorder = ModelTrafficRecorder.NOOP;
 
     @Value("${relay.session.max-messages:40}")
     private int sessionMaxMessages;
@@ -72,6 +75,9 @@ public class ChatController {
 
     @Value("${relay.stream.timeout-millis:300000}")
     private long streamTimeoutMillis;
+
+    @Value("${relay.compat.auto-route-unknown-models:true}")
+    private boolean autoRouteUnknownModels;
 
     public ChatController(ModelRouter modelRouter,
                           ModelScheduler modelScheduler,
@@ -129,6 +135,11 @@ public class ChatController {
                 ? CalibrationExperimentAssigner.NOOP : experimentAssigner;
     }
 
+    @Autowired(required = false)
+    public void setTrafficRecorder(ModelTrafficRecorder trafficRecorder) {
+        this.trafficRecorder = trafficRecorder == null ? ModelTrafficRecorder.NOOP : trafficRecorder;
+    }
+
     private UpstreamEventListener upstreamEventListener(SseEmitter emitter,
                                                          RelayStreamListener relayListener) {
         return streamSwitchOrchestrator.new UpstreamEventListener(emitter, relayListener);
@@ -167,7 +178,7 @@ public class ChatController {
     private ChatResponse handleNonStream(ChatRequest request, ApiKeyEntity apiKey,
                                          UserEntity user, SessionTurn turn) {
         String requested = request.getModel();
-        if (requested != null && !requested.isBlank() && !"auto".equalsIgnoreCase(requested)) {
+        if (isExplicitModel(requested) && prepareExplicitModel(request)) {
             ModelInfo routed = modelRouter.route(request);
             trimForModel(request, routed.getContextLength());
             ChatResponse response;
@@ -232,8 +243,7 @@ public class ChatController {
 
     private SseEmitter handleStream(ChatRequest request, ApiKeyEntity apiKey,
                                     UserEntity user, SessionTurn turn) {
-        if (request.getModel() != null && !request.getModel().isBlank()
-                && !"auto".equalsIgnoreCase(request.getModel())) {
+        if (isExplicitModel(request.getModel()) && prepareExplicitModel(request)) {
             return handleRequestedModelStream(request, apiKey, user, turn);
         }
 
@@ -258,7 +268,8 @@ public class ChatController {
         List<ModelInfo> candidates = orderedCandidates(modality, scheduled, priorityLimit);
 
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot,
+                modality, hints.requestType().name());
         SseEmitter emitter;
         try {
             turn.persistUserMessages(scheduled.getId());
@@ -279,7 +290,8 @@ public class ChatController {
         trimForModel(request, routed.getContextLength());
 
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot,
+                routed.getModality(), requestType(request));
         SseEmitter emitter = new SseEmitter(streamTimeoutMillis);
         UpstreamEventListener upstreamListener = upstreamEventListener(emitter, listener);
         upstreamListener.configure(turn.sessionId(), routed.getModality(), routed.getId(), false, false);
@@ -318,7 +330,8 @@ public class ChatController {
         String initialModel = highCandidates.isEmpty() ? "" : highCandidates.get(0).getId();
 
         AutoCloseable upstreamSlot = upstreamRequestGate.acquire();
-        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot);
+        RelayStreamListener listener = new RelayStreamListener(apiKey, turn, upstreamSlot,
+                "text", requestType(request));
         SseEmitter emitter;
         try {
             turn.persistUserMessages(initialModel);
@@ -457,8 +470,37 @@ public class ChatController {
         }
     }
 
+    private boolean isExplicitModel(String requested) {
+        return requested != null && !requested.isBlank() && !"auto".equalsIgnoreCase(requested);
+    }
+
+    /**
+     * 主流客户端常填写 gpt-4o/claude 等展示名而非中转模型 ID；未知名称默认回退自动路由。
+     */
+    private boolean prepareExplicitModel(ChatRequest request) {
+        String requested = request.getModel();
+        if (modelRegistry.find(requested).filter(ModelInfo::isEnabled).isPresent()) {
+            return true;
+        }
+        if (autoRouteUnknownModels) {
+            request.setModel("auto");
+            return false;
+        }
+        return true;
+    }
+
     private String requestLabel(ChatRequest request) {
         return request.getModel() == null || request.getModel().isBlank() ? "auto" : request.getModel();
+    }
+
+    private String requestType(ChatRequest request) {
+        if (request != null && request.getTools() != null && !request.getTools().isEmpty()) {
+            return RequestType.TOOL_CALL.name();
+        }
+        if (request != null && Boolean.TRUE.equals(request.getStream())) {
+            return RequestType.STREAMING.name();
+        }
+        return RequestType.STANDARD.name();
     }
 
     private String actualModelId(ChatResponse response) {
@@ -590,12 +632,20 @@ public class ChatController {
         private final ApiKeyEntity apiKey;
         private final SessionTurn turn;
         private final AutoCloseable upstreamSlot;
+        private final String modelPool;
+        private final String requestType;
+        private final java.time.LocalDateTime trafficHourStart =
+                java.time.LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.HOURS);
         private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicBoolean trafficUsageRecorded = new AtomicBoolean();
 
-        private RelayStreamListener(ApiKeyEntity apiKey, SessionTurn turn, AutoCloseable upstreamSlot) {
+        private RelayStreamListener(ApiKeyEntity apiKey, SessionTurn turn, AutoCloseable upstreamSlot,
+                                    String modelPool, String requestType) {
             this.apiKey = apiKey;
             this.turn = turn;
             this.upstreamSlot = upstreamSlot;
+            this.modelPool = modelPool == null || modelPool.isBlank() ? "unknown" : modelPool;
+            this.requestType = requestType == null || requestType.isBlank() ? "STREAMING" : requestType;
         }
 
         @Override
@@ -604,6 +654,7 @@ public class ChatController {
                 return null;
             }
             quotaLedger.record(apiKey.getId(), modelId, usage.getTotalTokens());
+            recordStreamTrafficUsage(modelId, usage);
             return new StreamModelSwitchOrchestrator.QuotaSnapshot(
                     quotaLedger.used(apiKey.getId()),
                     quotaLedger.limit(apiKey.getId(), modelId));
@@ -637,6 +688,26 @@ public class ChatController {
                 closeSlot(upstreamSlot);
             }
             turn.close();
+        }
+
+        private void recordStreamTrafficUsage(String modelId, StreamChunk.Usage usage) {
+            if (!trafficUsageRecorded.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                long promptTokens = ModelUsageCostCalculator.normalizedTokens(usage.getPromptTokens());
+                long completionTokens = ModelUsageCostCalculator.normalizedTokens(usage.getCompletionTokens());
+                long totalTokens = ModelUsageCostCalculator.totalTokens(promptTokens, completionTokens,
+                        ModelUsageCostCalculator.normalizedTokens(usage.getTotalTokens()));
+                double costUsd = modelRegistry.find(modelId)
+                        .map(model -> ModelUsageCostCalculator.estimatedCostUsd(
+                                model, promptTokens, completionTokens))
+                        .orElse(0.0D);
+                trafficRecorder.recordUsage(modelId, modelPool, requestType, trafficHourStart,
+                        promptTokens, completionTokens, totalTokens, costUsd);
+            } catch (RuntimeException ignored) {
+                // 小时级 token/成本统计是旁路能力，不能影响流式响应。
+            }
         }
     }
 }

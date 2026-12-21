@@ -2,6 +2,7 @@ package com.openrouter.relay.scheduler.stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openrouter.relay.adapter.ProviderAdapter;
+import com.openrouter.relay.adapter.stream.StreamChunk;
 import com.openrouter.relay.exception.ApiException;
 import com.openrouter.relay.metrics.RelayMetrics;
 import com.openrouter.relay.model.ChatRequest;
@@ -22,9 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class StreamModelSwitchOrchestratorTest {
 
@@ -117,6 +122,23 @@ class StreamModelSwitchOrchestratorTest {
         assertEquals("user-2", record.userId());
     }
 
+    @Test
+    void reportsStreamingUsageOnlyOnceEvenWhenRepeatedInChunks() {
+        UsageRepeatingAdapter adapter = new UsageRepeatingAdapter();
+        StreamModelSwitchOrchestrator.RelayStreamListener listener =
+                mock(StreamModelSwitchOrchestrator.RelayStreamListener.class);
+        when(listener.recordUsage(anyString(), any(StreamChunk.Usage.class)))
+                .thenReturn(new StreamModelSwitchOrchestrator.QuotaSnapshot(15, 1_000));
+
+        new StreamModelSwitchOrchestrator(adapter, new ModelRegistry(null),
+                new RelayMetrics(new SimpleMeterRegistry()), new SwitchRecorder(null), new ObjectMapper())
+                .execute(request(), List.of(model("a")), "s-usage", "text",
+                        false, 0L, listener, "key-1", "user-1");
+
+        verify(listener, timeout(2_000).times(1))
+                .recordUsage(eq("a"), any(StreamChunk.Usage.class));
+    }
+
     private StreamModelSwitchOrchestrator orchestrator(RecordingAdapter adapter) {
         return orchestrator(adapter, new SwitchRecorder(null));
     }
@@ -178,6 +200,37 @@ class StreamModelSwitchOrchestratorTest {
                     listener.onRawData("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}");
                 } catch (Exception ignored) {
                 }
+            }
+            return listener.emitter();
+        }
+
+        @Override
+        public List<ModelInfo> listModels() {
+            return List.of();
+        }
+
+        @Override
+        public boolean probe(ModelInfo model) {
+            return true;
+        }
+    }
+
+    private static final class UsageRepeatingAdapter implements ProviderAdapter {
+        @Override
+        public com.openrouter.relay.model.ChatResponse chat(ModelInfo model, ChatRequest request) {
+            return null;
+        }
+
+        @Override
+        public SseEmitter stream(ModelInfo model, ChatRequest request,
+                                 StreamModelSwitchOrchestrator.UpstreamEventListener listener) {
+            try {
+                String chunk = "{\"model\":\"a\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}],"
+                        + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}";
+                listener.onRawData(chunk);
+                listener.onRawData(chunk);
+                listener.complete();
+            } catch (Exception ignored) {
             }
             return listener.emitter();
         }

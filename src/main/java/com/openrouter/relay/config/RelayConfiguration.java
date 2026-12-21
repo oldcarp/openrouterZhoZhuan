@@ -116,7 +116,7 @@ public class RelayConfiguration implements WebMvcConfigurer {
 
     @Bean
     public ApiKeyInterceptor apiKeyInterceptor(AuthService authService) {
-        return new ApiKeyInterceptor(authService);
+        return new ApiKeyInterceptor(authService, properties);
     }
 
     @Bean
@@ -218,7 +218,8 @@ public class RelayConfiguration implements WebMvcConfigurer {
 
     @Bean
     public ModelSnapshotStore modelSnapshotStore() {
-        return new ModelSnapshotStore(Paths.get("data", "model-snapshot.json"));
+        return new ModelSnapshotStore(Paths.get(properties.getStorage().getDataDirectory(),
+                "model-snapshot.json"));
     }
 
     @Bean
@@ -235,10 +236,10 @@ public class RelayConfiguration implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(apiKeyInterceptorProvider.getObject())
-                .addPathPatterns("/v1/**")
+                .addPathPatterns("/v1/**", "/api/**", "/v1beta/**", "/openai/**")
                 .excludePathPatterns("/v1/auth/register", "/v1/auth/login");
         registry.addInterceptor(rateLimitInterceptorProvider.getObject())
-                .addPathPatterns("/v1/**");
+                .addPathPatterns("/v1/**", "/api/**", "/v1beta/**", "/openai/**");
     }
 
     private Duration leaseDuration() {

@@ -54,7 +54,11 @@
 | 第二十七阶段：自动校准实验 | 调度权重小流量 A/B、观察窗口、分组指标、守卫自动回滚、漂移保护与人工采纳 | 已完成 | 支持严格灰度与可回滚的参数实验闭环 |
 | 第二十八阶段：小时级流量模型 | 小时级维度原子统计、时间段画像、峰值定位、95% 近似预测区间与治理扩展 | 已完成 | 支持日内流量画像与未来小时容量预测 |
 | 第二十九阶段：治理报表运维化 | 定时/手动快照、历史差异、内置 HTML/SVG 可视化、下载与本地/S3 归档 | 已完成 | 支持治理报表周期留存、可视复盘和对象存储归档 |
-| 当前状态 | 完整生产运维版本 | 可用版本 | 剩余为校准实验复盘增强与小时级 Token/成本模型 |
+| 第三十阶段：校准实验计划与复盘 | 持久化定时计划、可配置停止条件、Prometheus 实验指标、历史对比与 HTML/SVG 复盘 | 已完成 | 保持 CANARY/OBSERVATION 与人工采纳边界 |
+| 第三十一阶段：小时级 Token 与成本模型 | 小时 token/usage/估算成本原子归集、延迟直方图分位、token/成本预测与经验区间校准 | 已完成 | 兼容既有小时容量接口并保留流式 TTFB 语义 |
+| 第三十二阶段：归档对象生命周期治理 | 本地/S3 归档对象索引、SHA-256 校验、定时恢复验证、生命周期到期标记与 S3 规则预览 | 已完成 | 数据库清理与外部对象生命周期独立 |
+| 第三十三阶段：多协议开放与本地首次配置 | OpenAI Responses/Legacy/Azure、Anthropic、Gemini、Ollama 协议兼容、用户目录向导与本地数据存储 | 已完成 | 主流产品可直接连接，后续启动自动读取本地配置 |
+| 当前状态 | 生产候选版本 | 可上线 | 开发与兼容增强完成，进入上线环境检查与演练阶段 |
 
 ## 三、已实现能力
 
@@ -482,13 +486,92 @@
 - 数据治理扩展为十类：新增 `governance_snapshot` 数据集，默认保留 180 天；快照导出白名单只导出元数据，排除 `payload_json`。
 - 新增 `relay.governance.snapshot-retention-days`、`snapshot.*`、`archive.*` 配置；新增 [治理报表快照、可视化与归档](ops/operations/governance-snapshots.md) 文档并更新治理、趋势、README 与运维入口。
 
+### 3.28 校准实验计划与复盘
+
+- 新增 `calibration_experiment_plans`：保存模式、参数、候选值、灰度比例、时长、最小样本、停止条件、五个守卫覆盖值、`scheduledAt`、启用状态、计划状态、关联实验 ID 与最近错误。
+- 新增 `CalibrationExperimentPlanService` 与管理员接口：
+  - `GET/POST /v1/admin/calibration/plans`；
+  - `GET/PUT/DELETE /v1/admin/calibration/plans/{id}`；
+  - `POST /v1/admin/calibration/plans/{id}/run`、`POST .../cancel`。
+- `CalibrationExperimentScheduler` 在同一任务租约中先评估当前实验、同步关联计划，再扫描到期 `PENDING` 计划；已有运行中实验时到期计划保持 `PENDING` 下轮重试，其他启动失败进入 `FAILED` 并记录 `lastError`，不绕过全局 `active_slot`。计划为一次性计划，支持管理员提前运行与取消。
+- 实验和计划新增按次停止条件：
+  - `stopWhenMinSamplesReached`：达到目标样本后提前安全完成并恢复基线；
+  - `stopOnActiveAlert`：控制应用内实例级告警是否触发自动回滚；
+  - `maxFailureRateIncrease`、`maxRateLimitRateIncrease`、`maxAbsoluteFailureRate`、`maxAbsoluteRateLimitRate`、`maxLatencyIncreaseRatio` 可按实验覆盖，报告和评估使用同一份快照。
+- 新增 `CalibrationExperimentReviewService`、`CalibrationExperimentVisualizer` 与复盘接口：
+  - `GET /v1/admin/calibration/experiments/compare?from=&to=` 输出双方状态、三组指标差值和 CANARY `TREATMENT - CONTROL` 成功率/失败率/429率/延迟比；
+  - `GET /v1/admin/calibration/experiments/{id}/visualize` 与 `GET .../compare/visualize` 输出无 JavaScript、无外部资源的 HTML + 内联 SVG，设置严格 CSP 并转义动态内容；
+  - 不同模式或参数标记 `comparable=false`，对比不修改规则且不自动 `promote`。
+- `RelayMetrics` 与 `CalibrationExperimentObservationService`/`CalibrationExperimentService` 接入 Prometheus：`relay_calibration_experiment_running`、`attempts`、`rate_limited`、`attempt.latency`、`transitions` 和 `plan.events`。
+- 新增 `max-plan-lead-days`、`default-stop-on-active-alert`、`default-stop-when-min-samples-reached` 配置；管理审计增加 `calibration_plan.create/update/cancel/delete/run/auto_start/auto_start_failed`。
+- 更新 [自动校准实验框架](ops/operations/calibration-experiments.md)、监控指标文档与 README。
+
+### 3.29 小时级 Token 与成本模型
+
+- 扩展 `model_traffic_hourly`（新增列均可空以兼容旧库升级）：`prompt_tokens`、`completion_tokens`、`total_tokens`、`usage_samples`、`total_cost_usd`，以及 `<=100/250/500/1000/2000/5000/10000/30000/60000ms` 与 `>60000ms` 的 10 个延迟直方图桶。
+- 新增 `HourlyLatencyHistogram` 与 `ModelUsageCostCalculator`：固定桶近似 p50/p90/p95/p99，按模型 `inputCost/outputCost` 计算 USD 估算成本，并统一处理缺失/非法 token 与价格。
+- 非流式：`TrafficRecordingProviderAdapter` 在响应携带 usage 时使用 `recordAttemptWithUsage` 将 attempts、延迟桶、tokens 与成本写入同一小时原子更新；无 usage 时保持旧记录路径。
+- 流式：`StreamModelSwitchOrchestrator` 对 usage 回调增加请求级去重，`ChatController` 在最终 usage 分片按 attempt 所属小时调用 `recordUsage` 补记 tokens/成本，不重复增加 attempts。
+- `ModelTrafficStatsService` 扩展 JDBC 原子更新、仓库回退与聚合查询：token/usage/cost 使用 `COALESCE` 累加，延迟按安全列名写入对应桶；同一自然键并发插入仍通过冲突回退和二次更新处理。
+- `CapacityHourlyReport/Service/Response` 在保留旧构造器与原字段的基础上新增：
+  - hourlySeries、timeOfDayProfile、顶层汇总中的 prompt/completion/total tokens、usage 样本、token 覆盖率、估算总/均成本与 p50/p90/p95/p99；
+  - 未来小时 `projectedTokens/lowerTokens/upperTokens`、`projectedCostUsd/lowerCostUsd/upperCostUsd`、`intervalMultiplier`、`intervalMethod`；
+  - `intervalCalibrations` 分别输出 attempts/tokens/cost 的 LOO 残差样本、默认/校准 z、是否扩宽及原因。
+- 预测区间校准：仅使用有非零历史的活动小时组，按 `hourOfDay` 计算 leave-one-out 标准化残差；残差数达到 `hourly-forecast-calibration-min-samples` 时取 95% 分位并与 1.96 取大值，受 `hourly-forecast-max-z` 限制；样本不足时保守使用 1.96。attempts/tokens 保留泊松方差下限，成本使用样本方差。
+- `traffic_hourly` 治理导出白名单新增 token、usage、成本与直方图列；治理快照可视化增加小时 tokens、成本、P95 延迟及 token/成本预测区间展示。
+- 新增配置 `relay.capacity.hourly-forecast-calibration-min-samples`（默认 12）与 `relay.capacity.hourly-forecast-max-z`（默认 6.0）。
+- 更新 [容量预测与小时级流量画像](ops/operations/capacity-forecasting.md)、数据治理、README 与开发日志。
+
+### 3.30 归档对象生命周期治理
+
+- 新增 `governance_archive_objects` 表：保存 snapshot ID、target、location/objectKey/bucket、期望 SHA-256/大小、校验状态/方法/时间/次数/错误、恢复状态/时间/次数、生命周期策略/保留天数/到期时间及归档/创建/更新时间。
+- `GovernanceSnapshotService` 在本地/S3 归档成功后自动登记索引；同一 snapshot/target/location 重试复用索引行，校验和变化时重置校验/恢复状态。索引不依赖数据库快照清理，数据库快照删除后仍保留外部对象跟踪信息。
+- `GovernanceSnapshotArchiveService` 扩展：
+  - 归档结果返回 `objectKey`、`bucket`、SHA-256 和字节数；
+  - 本地读取时校验目标仍在当前 `local-directory` 内，防止索引路径越界；
+  - S3 读取使用 AWS Signature Version 4 GET，404 标记缺失，非 2xx 抛出读取失败；凭据不进入响应/日志。
+- 新增 `GovernanceArchiveObjectService`：
+  - 管理员列表支持 `target/verificationStatus/restoreStatus/lifecycleState/snapshotId/limit` 过滤；
+  - 校验 `verify` 比较对象字节大小与 SHA-256；`restoreVerify` 额外解析 JSON 并确认包含 `governanceReport/trendReport/hourlyCapacity`；
+  - 状态区分 `VERIFIED`、`MISSING`、`CORRUPTED`、`FAILED`；恢复状态区分 `UNVERIFIED/VERIFIED/FAILED`；
+  - 统计返回对象数/大小、按 target/校验/恢复/生命周期分布和失败对象数；
+  - 批量校验优先 `UNVERIFIED`，随后按 `lastVerifiedAt` 最旧对象补足；自动校验按 `restore-verification-enabled` 同步执行恢复解析。
+- 生命周期联动：
+  - 归档时按 `lifecycle-retention-days` 计算 `lifecycleExpiresAt`，派生 `ACTIVE/EXPIRED/FOREVER`；
+  - `lifecycle-policy` 输出与归档模式、S3 bucket/prefix、`s3-lifecycle-rule-id` 和保留天数一致的 S3 规则预览；
+  - 应用不自动删除本地或 S3 对象，也不修改桶 lifecycle；数据库快照清理、归档索引和外部对象生命周期分层独立。
+- 新增 `GovernanceArchiveVerificationScheduler`：默认每日执行，使用 `governance-archive-verification` 分布式租约；批量写 `governance.archive_objects.verify_batch` 审计，存在损坏/缺失/失败或恢复失败时写 `governance_archive_verification_failed` 运维事件。
+- 新增管理员接口 `/v1/admin/governance/archive-objects`：列表、统计、生命周期策略预览、详情、单对象校验、恢复验证和批量校验；写操作写管理审计。
+- 新增配置 `lifecycle-retention-days`、`s3-lifecycle-rule-id`、`verification-enabled`、`verification-interval-millis`、`verification-initial-delay-millis`、`verification-batch-size`、`restore-verification-enabled`；Docker Compose 与 `.env.example` 增加对应环境变量。
+- 新增 [生产上线检查清单](ops/operations/production-readiness.md)，并更新快照归档、数据治理、README 与开发日志。
+
+### 3.31 多协议开放与本地首次配置
+
+- 新增 `bootstrap` 包：
+  - `LocalConfigStore` 将配置保存到 `~/.openrouter-relay/config.properties`，数据默认位于同目录 `data/`；采用标准 Unicode 转义、原子替换和 POSIX 0600 权限。
+  - `SetupWizard` 交互询问 OpenRouter Key（隐藏输入）、端口、监听地址、管理员用户名、数据目录和本机 Ollama 选项，生成 `ork_...` 本地客户端令牌，并打印各协议入口。
+  - `LocalBootstrap` 在 `--setup`/首次交互终端缺少配置时运行向导；后续启动通过 `spring.config.additional-location` 自动读取配置，支持 `--setup-only`、`--config=`、`--no-setup` 和环境变量覆盖。
+  - `CompatibilityIdentityBootstrap` 按配置中的本地令牌建立普通 USER 兼容 Key；`LocalStartupReporter` 启动后输出协议入口但不回显令牌。
+- 新增 `ops/launchers/openrouter-relay.ps1`、`.cmd`、`.sh` 启动脚本，首次无配置自动进入向导。
+- 新增协议兼容控制器：
+  - OpenAI Responses `/v1/responses`：支持 instructions/input/text/function_call/tools 转换、Responses 对象与事件流；
+  - OpenAI Legacy `/v1/completions` 与 Azure `/openai/deployments/{deployment}/chat/completions|responses|completions`；
+  - Anthropic `/v1/messages`：支持 system、文本、图片、tool_use、tool_result、tools 与 Anthropic 事件流；
+  - Gemini `/v1beta/models`、`generateContent`、`streamGenerateContent`：支持 contents/systemInstruction/generationConfig/functionDeclarations/inlineData；
+  - Ollama `/api/tags|version|ps|show|chat|generate`：支持 images/options/tool_calls 与 NDJSON 流。
+- 鉴权兼容 `Authorization: Bearer`、`x-api-key`、`api-key`、`x-goog-api-key`、`?key=`；本机直连回环 Ollama 可在配置本地令牌时匿名，检测 `X-Forwarded-For/Forwarded` 防止反代外网客户端伪装本地。
+- `ProtocolChatBridge` 统一调用现有 ChatController/ModelScheduler/会话/额度链路；未知展示模型名默认回退自动路由（`relay.compat.auto-route-unknown-models`）。
+- 新增 `relay.storage.data-directory`，模型快照路径改由该目录决定；向导配置 SQLite 与治理归档本地目录，满足用户目录本地数据存储要求。
+- 兼容流式边界：OpenAI `/v1/chat/completions` 保持原生 SSE；Responses/Anthropic/Gemini/Legacy/Ollama 兼容流先完成内部非流式响应再合成目标协议事件，首字延迟等同完整响应时间。
+- 新增 [主流客户端连接与首次运行向导](ops/operations/client-compatibility.md)，更新 README、部署与上线检查文档。
+
 ## 四、验证结果
 
 ### 4.1 单元与集成测试
 
 - 构建命令：`mvnw.cmd clean test`
 - 运行环境：IntelliJ IDEA 2025.3 捆绑 JDK 21
-- 测试结果：**278 项测试，0 失败，0 错误**
+- 测试结果：**353 项测试，0 失败，0 错误**
 - 部署资产验证：Compose config、全部 Shell/PowerShell 语法、GitHub Actions YAML/内嵌 Bash、systemd 单元结构解析通过；SQLite 备份演练真实通过；PostgreSQL 演练通过桩命令验证，CI 使用真实 PostgreSQL 服务；`-Drevision=2.4.0` JAR 实测 `/actuator/info` 返回 2.4.0
 - 发布限制：当前环境 Docker daemon/WSL 未运行，真实镜像 build/push、GHCR 发布与 SSH 部署需在 GitHub/目标主机环境执行
 - 模型管理/额度调整/当日重置/权限隔离/管理审计与真实 JPA 持久化
@@ -594,6 +677,10 @@
 - 治理报表增强回归：隔离 Jar 刷新 12 个模型并完成一次真实聊天后，`GET /v1/admin/governance/trends?days=7&horizonDays=3` 返回当前/上一周期各 7 天、8 项环比、8 项保留建议与 3 天容量预测；今日 `trafficAttempts=1`，`traffic_attempts` 为 current=1、previous=0、change_rate=1.0；导出 `traffic_breakdown` JSONL 返回 HTTP 200、`application/x-ndjson;charset=UTF-8` 且 1 行；管理审计存在 `governance.export` 记录；普通用户访问趋势接口返回 403。预测正小数向上取整修正已由自动化测试覆盖。
 - 自动校准实验隔离 Jar HTTP 回归（不调用上游）：管理员启动 CANARY 后 `traffic_performance` 实际应用候选灰度 1.25、比例 10%，列表与详情为 `RUNNING`，未到期手评估保持 `RUNNING`；手动停止后为 `CANCELLED/manual_cancelled`，调度规则恢复 `canaryPercent=0` 且无覆写；普通用户启动返回 403；OBSERVATION 可启动并停止；`calibration_experiment.start` 管理审计记录 2 条，临时服务、SQLite 与脚本已清理。
 - 小时级流量模型隔离 Jar HTTP 回归：将上游指向本机不可达端口并执行 2 次显式模型聊天，应用真实记录 2 次失败小时尝试；`GET /v1/admin/capacity/hourly?days=1&horizonHours=3` 返回 1 个小时序列、24 小时画像、3 小时预测且区间顺序合法；治理报表返回十类数据，`traffic_hourly` 导出 HTTP 200/1 行；普通用户访问小时接口返回 403，临时服务和数据已清理。
+- 小时级 Token/成本模型隔离 Jar 真实 HTTP 回归：刷新 10 个免费模型，非流式聊天写入 32 tokens（prompt 16/completion 16、usageSamples 1），随后流式请求完成后小时总计 66 tokens、usageSamples 2、attempts 2；成本估算、p50/p95、3 项区间校准、token/成本预测字段均正常返回，临时服务与文件已清理。
+- 归档对象生命周期隔离 Jar HTTP 回归：手动创建治理快照并写入本地归档，索引记录 SHA-256 与磁盘一致、大小 81153 字节；定时任务自动完成校验和恢复解析，手动 `restore-verify` 再次通过，统计与 `local-retain-30d` 生命周期策略一致，临时服务和文件已清理。
+- 旧 SQLite 数据库副本升级验证：Hibernate 自动新增 `governance_archive_objects`、小时 token/成本/直方图列、实验计划/停止条件列，原有 4 个用户数据保留。
+- 多协议隔离 Jar 端到端回归：本机模拟 OpenRouter 上游，OpenAI Responses、Anthropic Messages、Gemini generateContent、Ollama chat、Azure 兼容聊天均返回正确正文，OpenAI 原生 SSE 包含 `[DONE]`；首次向导真实写入 Unicode 转义配置并在重启后自动加载端口/数据目录，本机 Ollama 匿名 200、Gemini 无 Key 401/带令牌 200。
 - 治理报表运维化隔离 Jar HTTP 回归：配置本地归档和 1 秒初始延迟，定时任务自动生成 `SCHEDULED` 快照并落盘；详情载荷包含十类治理、14 天趋势、24 小时预测，HTML 可视化返回 200 `text/html;charset=UTF-8` 且含 SVG，JSON 下载成功；手动快照与差异接口正常，自动创建审计 1 条，归档目录生成 2 个 JSON 文件，普通用户返回 403。
 
 ## 五、核心架构
@@ -876,7 +963,7 @@ spring.lifecycle.timeout-per-shutdown-phase=30s
    - 小时统计按实例本地自然日/小时分桶，不跨时区转换；日汇总、维度日汇总和小时汇总分别独立写入，极端故障下可能只成功部分表。
    - 当前未完成小时计入小时序列、总量和实际峰值，但不进入跨天时间段画像；历史窗口仅 1 天时无法构建跨天同小时画像。
    - 预测基于同小时历史均值与方差，方差下限为泊松均值，95% 区间为近似正态预测而非严格保证；稀疏样本或短历史会降低置信度。
-   - 小时模型只预测 attempts，不预测 token/成本；延迟仍为上游尝试延迟，流式为 TTFB。
+   - 小时延迟仍为上游尝试延迟，流式为 TTFB；分位值由固定直方图桶近似，旧数据无桶计数时显示 0，但累计/最大延迟继续保留。
    - `model_traffic_hourly` 默认保留 30 天，缩短窗口会影响小时画像与预测历史；查询过大的 `days`/`horizonHours` 会返回 400。
 22. **治理报表运维化边界**
    - 快照载荷为聚合结果，不包含原始请求明细、API Key 或 Secret，但仍包含模型 ID、流量结构和运维统计，数据库与归档文件需按内部数据保护。
@@ -885,25 +972,44 @@ spring.lifecycle.timeout-per-shutdown-phase=30s
    - HTML 可视化只读取快照并使用内联 CSS/SVG、无 JavaScript/外部资源，动态内容均做 HTML 转义；通过管理员权限与 CSP 限制访问。
    - 手动快照与定时任务不共享租约，仅定时任务在多实例间互斥；差异比较使用快照内窗口配置，不应当视为严格时间序列回归或审计凭证。
 
+23. **校准实验计划与复盘边界**
+   - 计划为一次性 `scheduledAt` 调度，不支持 cron 循环；到期遇到已有运行中实验保持 `PENDING` 重试，其他启动失败进入 `FAILED` 后需人工处理并手动 `run`。
+   - `stopOnActiveAlert=false` 只关闭实例级应用告警守卫，失败率/429/延迟守卫与 Prometheus/Alertmanager 外部告警仍独立生效。
+   - Prometheus `experiment` 标签随历史实验增长，需要结合抓取保留周期控制卡片基数；运行 Gauge 为实例级，多实例按 `sum` 聚合。
+   - 历史对比只基于聚合计数和平均延迟，不提供统计显著性检验；不同模式或参数会标记不可直接比较。
+   - 实验、指标和计划表仍未纳入十类数据治理自动清理；可视化复盘页面为只读且不自动推广候选值。
+
+24. **小时级 Token 与成本模型边界**
+   - tokens/成本依赖上游返回 usage；缺失 usage 的请求只增加 attempts/延迟，`usageSamples` 与 `tokenCoverageRate` 用于判断预测覆盖质量。
+   - 成本按记录时模型 `inputCost/outputCost` 估算，不回溯历史价格变化，也不等同于 OpenRouter 最终账单；免费模型估算成本通常为 0，非零价格仍建议人工核对。
+   - 延迟百分位是固定桶近似而非原始样本精确分位；`>60000ms` 桶使用该行观测最大延迟作为上界。旧行没有直方图计数时不会补写历史桶。
+   - 预测区间校准使用有限历史的 leave-one-out 残差 95% 分位，样本不足时回退 1.96，充足时只保守扩宽不回缩低于默认值，并受 `hourly-forecast-max-z` 限制；不构成严格覆盖率或 SLA 保证。
+   - token/成本预测按同一小时历史均值与方差生成，usage 缺失或上游价格变化会降低可信度；预测结果仍为趋势参考且不会自动修改配置。
+
+25. **归档对象生命周期治理边界**
+   - 归档对象索引保存对象位置、校验和与生命周期到期时间，S3 lifecycle 接口只生成规则预览，不会调用对象存储修改桶策略或自动删除对象。
+   - 本地校验要求对象低于当前 `local-directory`；变更目录后旧对象校验会失败并需人工确认路径迁移。
+   - 定时验证优先未校验对象，再按最近校验时间轮转；每个周期受 `verification-batch-size` 限制，大对象会占用读回流量和内存。
+   - `governance_snapshot` 数据库清理不删除索引或外部对象，索引记录当前也没有自动清理；运维应单独确认索引保留、外部对象生命周期和数据库快照策略。
+   - 恢复验证解析治理快照结构并校验内容完整性，不等同于把历史快照重新写回业务数据库；实际恢复仍需备份/发布流程审批。
+
+26. **多协议与本地首次配置边界**
+   - 本地配置文件包含 OpenRouter Key 和本地客户端令牌，必须按用户隐私数据保护；POSIX 设置 0600，Windows 依赖用户账户目录权限。
+   - 本机 Ollama 匿名仅限直连回环且转发头也指向回环；反向代理部署时应设置 `relay.compat.anonymous-loopback=false` 或确保可信代理清理转发头。
+   - 除 OpenAI Chat Completions 外，其余兼容流式接口采用完整响应后合成事件/NDJSON，首字延迟等同完整响应时间，不适用于必须低延迟逐 token 的极端长回答。
+   - 协议转换覆盖主流文本、工具、工具结果和基础图片场景；供应商私有扩展字段、完整推理链/缓存计费字段会被忽略。
+   - 未知模型名默认自动路由，可能掩盖客户端拼写错误；需要严格模型校验的生产部署可关闭 `relay.compat.auto-route-unknown-models`。
+
 ## 九、后续开发方向
 
-### 9.1 下一步优先
+### 9.1 路线图状态
 
-1. **校准实验计划与复盘**
-   - 增加定时计划实验、Prometheus 指标、历史实验对比与可视化复盘，保持人工采纳边界。
-
-### 9.2 中优先级
-
-2. **小时级 Token 与成本模型**
-   - 在小时流量基础上增加小时级 token/成本归集、延迟分位画像与预测区间校准。
-
-### 9.3 持续优化
-
-3. **归档对象生命周期治理**
-   - 增加本地/S3 归档索引、校验和定期恢复验证，以及对象存储生命周期策略联动。
+- 截至第三十二阶段，开发日志中的 32 个开发阶段全部完成，无剩余必做或计划内开发项。
+- 上线前请按 [生产上线检查清单](ops/operations/production-readiness.md) 完成目标环境相关的密钥、数据库备份/迁移、容器构建、TLS/网络、Prometheus、S3 lifecycle 和恢复演练。
+- 后续仅保留基于真实生产流量的非阻塞优化与运维演练，不再默认修改 API 或调度安全边界。
 
 ## 十、当前结论
 
-项目核心链路、细粒度日级与小时级流量画像、时间段峰值与置信区间预测、可灰度调度、容量预测、生产阈值校准、十类长周期数据治理、治理趋势/快照/可视化/本地与 S3 归档、自动校准实验与自动回滚、运行时调度解释、限流、持久化、会话归档与运维、跨模型会话续接、流式输出、多实例共享协调、差异化配额、监控告警、消息级模型溯源、API Key 运维、管理审计、模型与额度管理接口、切换审计增强、发布自动化、生产巡检、安全自愈、失败通知和备份演练均已具备并通过 278 项自动化测试；同时提供 Docker/Compose、CI/标签发布、审批部署与回滚、systemd 定时模板、优雅停机、备份恢复、容量规划和告警 Runbook，可作为单实例或共享 PostgreSQL 多实例版本交付。
+项目多协议兼容入口（OpenAI/Anthropic/Gemini/Ollama/Azure）、用户目录首次向导与本地数据存储、核心聊天链路、细粒度日级与小时级流量/token/成本画像、时间段峰值、延迟分位与校准置信区间预测、归档对象索引/校验/恢复验证/生命周期策略、可灰度调度、容量预测、生产阈值校准、十类长周期数据治理、治理趋势/快照/可视化/本地与 S3 归档、自动校准实验计划/停止条件/历史对比/复盘与自动回滚、运行时调度解释、限流、持久化、会话归档与运维、跨模型会话续接、流式输出、多实例共享协调、差异化配额、监控告警、消息级模型溯源、API Key 运维、管理审计、模型与额度管理接口、切换审计增强、发布自动化、生产巡检、安全自愈、失败通知和备份演练均已具备并通过 353 项自动化测试；同时提供 Docker/Compose、CI/标签发布、审批部署与回滚、systemd 定时模板、优雅停机、备份恢复、容量规划和告警 Runbook，可作为单实例或共享 PostgreSQL 多实例版本交付。
 
-后续开发方向集中在校准实验复盘增强、小时级 Token/成本模型和归档对象生命周期治理。
+原 32 阶段路线图及后续多协议开放与本地首次配置增强全部完成；上线前剩余工作集中在目标环境配置、备份恢复演练、容器构建和监控/生命周期策略落地。

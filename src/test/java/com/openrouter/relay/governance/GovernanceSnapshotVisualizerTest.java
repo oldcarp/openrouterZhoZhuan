@@ -73,6 +73,9 @@ class GovernanceSnapshotVisualizerTest {
         assertThat(html).contains("<svg");
         assertThat(html).contains("每日流量尝试（当前周期）");
         assertThat(html).contains("小时流量尝试（最近48小时）");
+        assertThat(html).contains("小时 Tokens");
+        assertThat(html).contains("Tokens预测");
+        assertThat(html).contains("区间方法");
         assertThat(html).contains("audit");
         assertThat(html).contains("eligible_rows_present");
         assertThat(html).contains("scale_up_recommended");

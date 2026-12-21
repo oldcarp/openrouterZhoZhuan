@@ -29,6 +29,7 @@ import com.openrouter.relay.scheduler.stream.StreamModelSwitchOrchestrator;
 import com.openrouter.relay.session.SessionConversationManager;
 import com.openrouter.relay.session.SessionStore;
 import com.openrouter.relay.session.store.InMemorySessionStore;
+import com.openrouter.relay.traffic.ModelTrafficRecorder;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -257,6 +259,41 @@ class ChatControllerSessionTest {
         Message stored = sessionStore.find("s-provenance").orElseThrow().getMessages().get(1);
         assertThat(stored.getModel()).isEqualTo("relay-alias");
         assertThat(stored.getUpstreamModel()).isEqualTo("provider-actual");
+    }
+
+    @Test
+    void recordsStreamingTrafficUsageAndEstimatedCostOnce() throws Exception {
+        ModelInfo model = ModelInfo.builder().id("model-a").modality("text").enabled(true)
+                .healthScore(100D).contextLength(4096L).inputCost(0.001D).outputCost(0.002D).build();
+        ModelRouter router = mock(ModelRouter.class);
+        when(router.route(any())).thenReturn(model);
+        ModelRegistry registry = mock(ModelRegistry.class);
+        when(registry.find("model-a")).thenReturn(Optional.of(model));
+        ProviderAdapter providerAdapter = mock(ProviderAdapter.class);
+        when(providerAdapter.stream(eq(model), any(), any())).thenAnswer(invocation -> {
+            StreamModelSwitchOrchestrator.UpstreamEventListener listener = invocation.getArgument(2);
+            String usageChunk = "{\"model\":\"model-a\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}],"
+                    + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}";
+            listener.onRawData(usageChunk);
+            listener.onRawData(usageChunk);
+            listener.complete();
+            return listener.emitter();
+        });
+        ModelTrafficRecorder trafficRecorder = mock(ModelTrafficRecorder.class);
+        ChatController controller = controller(router, providerAdapter,
+                new InMemorySessionStore(), registry);
+        controller.setTrafficRecorder(trafficRecorder);
+
+        controller.completions(ChatRequest.builder().model("model-a").sessionId("s-stream-usage")
+                        .stream(true).messages(List.of(message("user", "hello"))).build(),
+                request(user(), apiKey()), new MockHttpServletResponse());
+
+        ArgumentCaptor<LocalDateTime> hour = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(trafficRecorder).recordUsage(eq("model-a"), eq("text"), eq("STREAMING"),
+                hour.capture(), eq(10L), eq(5L), eq(15L),
+                org.mockito.ArgumentMatchers.doubleThat(value -> Math.abs(value - 0.02D) < 1.0E-9D));
+        assertThat(hour.getValue().getMinute()).isZero();
+        assertThat(hour.getValue().getSecond()).isZero();
     }
 
     private ModelRouter routingMock() {

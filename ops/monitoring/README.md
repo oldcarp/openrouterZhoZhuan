@@ -20,6 +20,12 @@
 | `relay_model_switches_total{from,to}` | 模型切换次数 |
 | `relay_alert_rate{alert}` | 应用内告警当前速率 |
 | `relay_alert_active{alert}` | 应用内告警是否激活 |
+| `relay_calibration_experiment_running` | 当前实例是否持有运行中校准实验（0/1） |
+| `relay_calibration_experiment_attempts_total{experiment,variant,result}` | 实验分组上游尝试次数 |
+| `relay_calibration_experiment_rate_limited_total{experiment,variant}` | 实验分组 429/限流次数 |
+| `relay_calibration_experiment_attempt_latency_seconds{experiment,variant,result}` | 实验上游尝试延迟（流式为 TTFB） |
+| `relay_calibration_experiment_transitions_total{experiment,mode,status,outcome,action}` | 实验状态转换次数 |
+| `relay_calibration_experiment_plan_events_total{action,status}` | 定时计划管理与启动事件 |
 
 ## 启动监控
 
