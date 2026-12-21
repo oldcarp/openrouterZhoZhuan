@@ -220,6 +220,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 运维事件：`POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary?days=`（eventType/status 小写 token 校验、status ∈ success/degraded/warning/failed、occurredAt 不晚于当前 5 分钟、details ≤ 16KB、按类型/状态汇总与 failureRate）。
 - 运营日指标：入口请求、限流、队列拒绝、聊天成功/失败、上游尝试/失败、切换、冷却、退避共 10 项计数在进程内累加，后台每 15s 批量落库 `operational_metrics_daily`（退出兜底 flush），`GET /v1/admin/operations/metrics?days=` 汇总并计算 6 项比率；已接入 chat 入口、限流器、队列闸门、relay 上游尝试/切换、429 冷却与退避路径。
 - 测试：`pytest` **65 passed**（配本机 PG）/ 61 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
+- 已重新发布（同一分享链接）：旧库原地升级 0004，登录/模型数据保留；线上验证 `/v1/admin/alerts`（5 条已评估）、`POST /v1/admin/operations/events` + summary、`/v1/admin/operations/metrics` 与新增 Prometheus 指标均正常；此外完成新实例真实 SSE 冒烟（26 事件/`[DONE]`）、API Key 轮换（旧 Key 吊销后 401）与 SQLite 备份恢复 CLI 演练。
 
 ### 3.1.6 第六轮：配置守卫修复 + 重新发布 + 平台 40 分钟观察（2026-12-21 傍晚）
 

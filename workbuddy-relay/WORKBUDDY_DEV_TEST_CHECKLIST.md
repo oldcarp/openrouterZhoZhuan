@@ -4,9 +4,9 @@
 - 基线日期：2026-12-21
 - 当前基线：Python/FastAPI 核心网关，migration `0001_initial` + `0002_wp1_indexes`，自动化测试 `26 passed`
 - 目标：由 WorkBuddy 侧完成平台部署探测、功能验收、故障/并发测试、安全检查和上线评估
-- 关联文档：[README.md](README.md)、[DEVELOPMENT.md](DEVELOPMENT.md)、[WORKBUDDY_REWRITE_PLAN.md](../WORKBUDDY_REWRITE_PLAN.md)
+- 关联文档：[README.md](README.md)、[DEVELOPMENT.md](DEVELOPMENT.md)、[WORKBUDDY\_REWRITE\_PLAN.md](../WORKBUDDY_REWRITE_PLAN.md)
 
-> 本清单中的命令以 Linux 为例，Windows PowerShell 请替换为 `.venv\Scripts\python.exe`。
+> 本清单中的命令以 Linux 为例，Windows PowerShell 请替换为 `.venv\Scripts\python.exe`。  
 > 真实 `OPENROUTER_API_KEY` 只能由 WorkBuddy 平台 Secret/环境变量注入，禁止写入 `.env.example`、测试脚本、日志、截图或工单。
 
 ---
@@ -148,27 +148,27 @@ curl -fsS https://<workbuddy-host>/actuator/prometheus | head
 
 测试环境建议：`RELAY_RUNTIME_MODE=development` 或 `test`，独立数据库；真实上游只做少量冒烟。
 
-| 编号 | 场景 | 操作要点 | 预期结果 | 结果/证据 |
-|---|---|---|---|---|
-| AUTH-01 | 管理员注册 | 使用 `RELAY_ADMIN_USERNAME` 对应用户名注册 | 注册 200，签发 `ork_` Key；`/v1/admin/models` 可访问 | [ ] |
-| AUTH-02 | 普通用户权限 | 注册非管理员用户 | `/v1/admin/**` 返回 403，普通 `/v1/**` 可访问 | [ ] |
-| AUTH-03 | 登录 | 正确密码/错误密码登录 | 正确 200；错误 401；响应不泄露哈希 | [ ] |
-| KEY-01 | API Key 生命周期 | 创建、列表、吊销 Key，再用被吊销 Key 请求 | 创建/列表正常；吊销后请求 401；数据库仅存 SHA-256 哈希和 prefix | [ ] |
-| MODEL-01 | 模型刷新与过滤 | 调用 `POST /v1/models/refresh` | 仅保留符合 `:free`、黑名单、中国区规则的模型；返回数量合理 | [ ] |
-| MODEL-02 | 管理模型 | 管理员 disable/enable/priority | 状态立即生效；普通用户 403 | [ ] |
-| CHAT-01 | 非流式自动路由 | `model=auto`，普通文本消息 | 200；返回 `x_relay`、实际模型、额度和 session_id | [ ] |
-| CHAT-02 | SSE 流式 | 同一请求 `stream=true` | 返回 `text/event-stream`；有增量、`x_relay`、usage/额度、`[DONE]` | [ ] |
-| CHAT-03 | 显式模型 | 指定已启用模型 | 使用显式模型；未知模型按 `RELAY_COMPAT_AUTO_ROUTE_UNKNOWN_MODELS` 行为执行 | [ ] |
-| CHAT-04 | 能力过滤 | 带 `tools` 或 reasoning 元数据请求 | 只选择具备对应能力的启用模型；无候选时返回明确 503 | [ ] |
-| SESSION-01 | 多轮会话 | 首次请求记录 session_id，再携同一 ID 续聊 | 服务端历史合并，助手消息带实际模型和 upstream_model | [ ] |
-| SESSION-02 | 用户隔离 | 用户 A 的 session_id 由用户 B 查询/续聊 | 返回 404，不泄露 A 的内容 | [ ] |
-| QUOTA-01 | 额度记账 | 连续两次请求，读取 `x_relay.quota_used/quota_limit` | 用量递增，未超过配置上限；额度按 Key/日期/模型记录 | [ ] |
-| SWITCH-01 | 故障切换 | 用受控上游先返回 403 region，再返回成功 | 自动切换备用模型；`switched=true`；`/v1/switches` 有审计 | [ ] |
-| AUDIT-01 | 管理审计 | 执行模型启停、Key 吊销、归档操作后查询 `/v1/admin/audit` | 记录操作者、action、target、details；普通用户 403；敏感字段脱敏 | [ ] |
-| ARCHIVE-01 | 归档恢复 | 在隔离测试库构造旧会话，触发维护后查询/续聊 | 会话从 `sessions` 转 `archived_sessions`；GET/续聊透明兼容并恢复主表 | [ ] |
-| ARCHIVE-02 | 归档清理 | 调 `/v1/admin/sessions/archived/cleanup`，先 `dryRun=true` 再实际执行 | dry-run 不删除；实际执行按条件删除；返回 matched/deleted 统计 | [ ] |
-| SWITCH-API | 切换记录权限 | 普通用户和管理员分别查询 `/v1/switches` | 普通用户只见本人；管理员可见全部 | [ ] |
-| HEALTH-01 | 健康探针 | 隔离环境设置短探测周期，观察模型状态与指标 | 冷却逻辑生效；health_score 更新；有 `relay_model_health_probes_total` | [ ] |
+| 编号         | 场景           | 操作要点                                                          | 预期结果                                                       | 结果/证据 |
+| ---------- | ------------ | ------------------------------------------------------------- | ---------------------------------------------------------- | ----- |
+| AUTH-01    | 管理员注册        | 使用 `RELAY_ADMIN_USERNAME` 对应用户名注册                             | 注册 200，签发 `ork_` Key；`/v1/admin/models` 可访问                | [ ]   |
+| AUTH-02    | 普通用户权限       | 注册非管理员用户                                                      | `/v1/admin/**` 返回 403，普通 `/v1/**` 可访问                      | [ ]   |
+| AUTH-03    | 登录           | 正确密码/错误密码登录                                                   | 正确 200；错误 401；响应不泄露哈希                                      | [ ]   |
+| KEY-01     | API Key 生命周期 | 创建、列表、吊销 Key，再用被吊销 Key 请求                                     | 创建/列表正常；吊销后请求 401；数据库仅存 SHA-256 哈希和 prefix                 | [ ]   |
+| MODEL-01   | 模型刷新与过滤      | 调用 `POST /v1/models/refresh`                                  | 仅保留符合 `:free`、黑名单、中国区规则的模型；返回数量合理                          | [ ]   |
+| MODEL-02   | 管理模型         | 管理员 disable/enable/priority                                   | 状态立即生效；普通用户 403                                            | [ ]   |
+| CHAT-01    | 非流式自动路由      | `model=auto`，普通文本消息                                           | 200；返回 `x_relay`、实际模型、额度和 session_id                       | [ ]   |
+| CHAT-02    | SSE 流式       | 同一请求 `stream=true`                                            | 返回 `text/event-stream`；有增量、`x_relay`、usage/额度、`[DONE]`     | [ ]   |
+| CHAT-03    | 显式模型         | 指定已启用模型                                                       | 使用显式模型；未知模型按 `RELAY_COMPAT_AUTO_ROUTE_UNKNOWN_MODELS` 行为执行 | [ ]   |
+| CHAT-04    | 能力过滤         | 带 `tools` 或 reasoning 元数据请求                                   | 只选择具备对应能力的启用模型；无候选时返回明确 503                                | [ ]   |
+| SESSION-01 | 多轮会话         | 首次请求记录 session_id，再携同一 ID 续聊                                  | 服务端历史合并，助手消息带实际模型和 upstream_model                          | [ ]   |
+| SESSION-02 | 用户隔离         | 用户 A 的 session_id 由用户 B 查询/续聊                                 | 返回 404，不泄露 A 的内容                                           | [ ]   |
+| QUOTA-01   | 额度记账         | 连续两次请求，读取 `x_relay.quota_used/quota_limit`                    | 用量递增，未超过配置上限；额度按 Key/日期/模型记录                               | [ ]   |
+| SWITCH-01  | 故障切换         | 用受控上游先返回 403 region，再返回成功                                     | 自动切换备用模型；`switched=true`；`/v1/switches` 有审计                | [ ]   |
+| AUDIT-01   | 管理审计         | 执行模型启停、Key 吊销、归档操作后查询 `/v1/admin/audit`                       | 记录操作者、action、target、details；普通用户 403；敏感字段脱敏                | [ ]   |
+| ARCHIVE-01 | 归档恢复         | 在隔离测试库构造旧会话，触发维护后查询/续聊                                        | 会话从 `sessions` 转 `archived_sessions`；GET/续聊透明兼容并恢复主表       | [ ]   |
+| ARCHIVE-02 | 归档清理         | 调 `/v1/admin/sessions/archived/cleanup`，先 `dryRun=true` 再实际执行 | dry-run 不删除；实际执行按条件删除；返回 matched/deleted 统计                | [ ]   |
+| SWITCH-API | 切换记录权限       | 普通用户和管理员分别查询 `/v1/switches`                                   | 普通用户只见本人；管理员可见全部                                           | [ ]   |
+| HEALTH-01  | 健康探针         | 隔离环境设置短探测周期，观察模型状态与指标                                         | 冷却逻辑生效；health_score 更新；有 `relay_model_health_probes_total` | [ ]   |
 
 ---
 
@@ -249,7 +249,9 @@ curl -fsS https://<workbuddy-host>/actuator/prometheus | head
 
 验收 `/actuator/prometheus` 中至少出现以下指标，并观察请求前后变化：
 
-- [ ] `relay_entry_requests_total`
+- [ ] `relay_entry_requests_total`  
+  |  |  |  
+  | --- | --- |
 - [ ] `relay_chat_requests_total{result="true|false"}`
 - [ ] `relay_rate_limited_total`
 - [ ] `relay_upstream_attempts_total{model,result}`
@@ -285,6 +287,7 @@ curl -fsS https://<workbuddy-host>/actuator/prometheus | head
 - [ ] 验证响应中的 `x_relay` 字段可被客户端忽略而不影响兼容性。
 - [ ] 验证错误响应可被客户端解析，状态码与 code 稳定。
 
+
 ### 10.2 真实 OpenRouter 小流量冒烟
 
 - [ ] 先调用 `GET https://openrouter.ai/api/v1/key` 确认 Key 有效（不要在日志打印 Key）。
@@ -312,16 +315,16 @@ curl -fsS https://<workbuddy-host>/actuator/prometheus | head
 
 WorkBuddy 侧完成测试后，至少提交以下内容：
 
-1. [ ] 实际部署信息：平台区域、Python 版本、实例数、端口、公网域名、持久化方案（不包含 Secret）。
-2. [ ] 环境变量清单：仅列变量名和非敏感值；Secret 标注“平台 Secret 已注入”。
-3. [ ] 第 2–9 节逐项勾选结果；失败项填写问题单编号。
-4. [ ] 平台 SSE/代理超时探测结果：首个 chunk 延迟、60 秒长连接结果、代理是否缓冲。
-5. [ ] PostgreSQL 或 SQLite 的 migration、重启、备份恢复结果。
-6. [ ] 单实例/多实例并发结果、租约清理结果、压测指标。
-7. [ ] 真实 OpenRouter 冒烟结果（请求模型、状态码、是否切换、`x_relay`、耗时；不得包含 Key）。
-8. [ ] 日志和 Prometheus 关键指标截图/摘录（脱敏）。
-9. [ ] 未解决问题、影响范围、阻断级别和建议处理顺序。
-10. [ ] 上线建议：`GO` / `NO-GO` / `CONDITIONAL GO`，附理由和负责人签字。
+- [ ] 实际部署信息：平台区域、Python 版本、实例数、端口、公网域名、持久化方案（不包含 Secret）。
+- [ ] 环境变量清单：仅列变量名和非敏感值；Secret 标注“平台 Secret 已注入”。
+- [ ] 第 2–9 节逐项勾选结果；失败项填写问题单编号。
+- [ ] 平台 SSE/代理超时探测结果：首个 chunk 延迟、60 秒长连接结果、代理是否缓冲。
+- [ ] PostgreSQL 或 SQLite 的 migration、重启、备份恢复结果。
+- [ ] 单实例/多实例并发结果、租约清理结果、压测指标。
+- [ ] 真实 OpenRouter 冒烟结果（请求模型、状态码、是否切换、`x_relay`、耗时；不得包含 Key）。
+- [ ] 日志和 Prometheus 关键指标截图/摘录（脱敏）。
+- [ ] 未解决问题、影响范围、阻断级别和建议处理顺序。
+- [ ] 上线建议：`GO` / `NO-GO` / `CONDITIONAL GO`，附理由和负责人签字。
 
 建议问题单模板：
 
@@ -351,7 +354,7 @@ WorkBuddy 平台探测和上线验收完成后，建议按以下顺序继续开�
 - [ ] 完成 WP-1 剩余项：日/小时流量统计、基础告警评估、运维事件、完整 PostgreSQL 并发测试、启动失败矩阵。
 - [ ] 再开展 WP-2 协议兼容层：OpenAI Responses、Anthropic Messages、Gemini v1beta、Ollama、Legacy/Azure，并为每个协议建立成功/错误/流式黄金夹具。
 - [ ] 然后推进 WP-3 调度评分与策略继承、WP-4 治理快照/S3 归档与清理、WP-5 容量与校准实验。
-- [ ] 每个工作包完成后更新 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [WORKBUDDY_REWRITE_PLAN.md](../WORKBUDDY_REWRITE_PLAN.md)，并补充自动化测试。
+- [ ] 每个工作包完成后更新 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [WORKBUDDY\_REWRITE\_PLAN.md](../WORKBUDDY_REWRITE_PLAN.md)，并补充自动化测试。
 
 ---
 

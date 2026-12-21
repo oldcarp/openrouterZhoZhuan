@@ -322,3 +322,33 @@
 - 测试基线：**61 passed**（配 PG）/ 57 passed + 4 skipped（无 PG）；ruff / compileall / pip check 通过。
 - WB-24 已修复（配置守卫生效）；WB-11 平台侧 40 分钟观察已完成（新实例）；WB-09 仍为部分关闭（本机 PG 已验证但公网不可达 / CloudBase 无环境且形态不匹配）；WB-08 / WB-06 / WB-04 仍待平台能力。
 - 仓库改动：`app/config.py`、`tests/unit/test_config.py`、`README.md`、`DEVELOPMENT.md`、`WORKBUDDY_TEST_REPORT_2026-12-21.md`；本机新增 `workbuddy-relay/.env`（git-ignored）与 `relay-infra/monitor/`。
+
+## 13. 第七轮：新实例收尾演练 + WP-1 收尾开发与重新发布（2026-12-21 18:50–19:15）
+
+### 13.1 新实例收尾演练（全部通过）
+
+| 项 | 结果 |
+|---|---|
+| 真实 SSE 流式 | HTTP 200 `text/event-stream`，9.86s，首事件 9.16s，26 个事件，`[DONE]`，`x_relay.switched=true`（切到 `nvidia/nemotron-3.5-lightning:free`），`quota_used=144`；reasoning 模型小 `max_tokens` 正文 0 字符属正常 |
+| API Key 轮换 | 创建 `rotation-drill` 新 Key 200 → 新 Key 调 `/v1/models` 200 → 吊销旧 Key 200 → 旧 Key 401、新 Key 200；凭据已轮换保存，旧凭据备份于本机 `relay-infra/monitor/admin_creds.revoked-old.json` |
+| SQLite 备份/恢复 CLI | 对 40 分钟 soak 库演练：`backup_sqlite.py` ok（40.26MB）→ `restore_sqlite.py --yes` ok；源库/恢复库 `sessions` 均 93,060、migrations=3、`integrity_check=ok` |
+
+### 13.2 WP-1 收尾开发（应用内告警 / 运维事件 / 运营日指标）
+
+- migration **0004_wp1_operations_metrics**：新增 `operational_events`、`operational_metrics_daily` 两张表及索引；旧库（0001/0003）原地升级与全链路升级测试通过。
+- 应用内告警 `app/alerts.py`：默认 60s 周期 / 30s 初始延迟 / 300s 滑动窗口 / 最小样本 5；5 条告警 `queue_rejection_rate`、`entry_rate_limit_rate`、`upstream_429_rate`、`model_switch_rate`、`upstream_error_rate`，阈值 `RELAY_ALERT_*` 可配；`GET /v1/admin/alerts` 返回 `last_evaluated_at` + 5 条状态；新增 Prometheus 指标 `relay_alert_active{alert}`、`relay_alert_rate{alert}`、`relay_model_rate_limit_cooldown_total`（与 `ops/monitoring/alerts.yml` 的 `RelayApplicationAlertActive` 等规则对齐）。
+- 运维事件：`POST /v1/admin/operations/events`、`GET /v1/admin/operations/events/summary?days=`（eventType/status 小写 token 校验、status ∈ success/degraded/warning/failed、occurredAt 不晚于当前 5 分钟、details ≤ 16KB、按类型/状态汇总 + failureRate）。
+- 运营日指标：10 项计数（entry_requests / rate_limited / queue_rejected / chat_requests / chat_failures / upstream_attempts / upstream_failures / switches / cooldowns / backoffs）进程内累加，后台每 15s 批量落库（退出兜底 flush），`GET /v1/admin/operations/metrics?days=` 汇总并计算 6 项比率；已接入 chat 入口、限流器、队列闸门、relay 上游尝试/切换与 429 冷却/退避路径。
+- 测试：**65 passed**（配本机 PostgreSQL，含 4 项 PG 集成测试与新 `test_wp1_operations_alerts.py` 4 项）/ 61 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
+
+### 13.3 重新发布与线上验证（同一应用/同一分享链接）
+
+- 重新发布成功（`verified=true`）；重启后数据保留：6 个模型目录仍在、管理员登录 200（SQLite 原地执行 0004 成功）。
+- `GET /v1/admin/alerts` 200：`last_evaluated_at=1797850563402`，5 条告警均已评估（`evaluatedAtEpochMilli>0`），无激活告警。
+- `POST /v1/admin/operations/events` 200（`deploy.verify` success，id=1）；`events/summary?days=7` 返回 `total=1`、`byType={"deploy.verify":1}`；`operations/metrics?days=1` 正常返回字段与比率。
+- `/actuator/prometheus` 已包含 `relay_alert_active`、`relay_alert_rate`、`relay_model_rate_limit_cooldown_total` 等全部新旧指标；Python 3.11.1 / Linux / 新 PID 15623。
+
+### 13.4 剩余待办（第七轮后）
+
+- 平台能力项不变：WB-08（Secret 注入）、WB-06（可信代理/真实 IP）、WB-04（Authorization 透传）、WB-09 的云沙箱可达托管 PG。
+- 路线图剩余：WP-2 协议兼容层、WP-3 调度策略与治理、WP-4 数据治理/快照/S3 归档、WP-5 容量与校准、WP-6 旧数据 ETL、WP-7 正式切换演练（WP-1 收尾项已在本轮补齐）。
