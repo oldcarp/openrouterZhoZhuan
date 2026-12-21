@@ -213,6 +213,13 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.17 第十七轮：真实 S3 兼容目标归档验证（2026-12-21 晚）
+
+- 新增 `scripts/verify_s3_archive.py`：给定 endpoint/region/bucket/prefix/AccessKey/SecretKey（可选 session token、path-style 开关），以 production 模式 + `RELAY_GOVERNANCE_ARCHIVE_MODE=s3` 启动临时 relay 实例，创建两份快照并验证：S3 PUT 归档状态/位置、归档对象注册（target S3、bucket、objectKey 前缀、大小）、verify→VERIFIED（checksum/size）、restore-verify→VERIFIED、快照下载哈希一致、verify-batch 全 VERIFIED、stats byTarget/byVerificationStatus、lifecycle-policy（archiveMode=s3、s3LifecycleEnabled=true）；`--storage-dir` 提供本机 S3 数据根目录时额外做篡改/删除/恢复演练（CORRUPTED→VERIFIED→MISSING→RESTORE VERIFIED）；报告不含 Secret。
+- 下载 rclone v1.76.1 Windows 版至 `relay-infra/tools/rclone-v1.76.1-windows-amd64/`，用 `rclone serve s3 --auth-key ... --dir-cache-time 1ms --vfs-cache-mode off` 启动强制 AWS SigV4 鉴权的本地 S3 兼容服务端（匿名探测 403），以此完成真实协议层验证：`relay-infra/s3-local/verify-report.json`，**15 项检查全部通过**（`corrupted` 检出 size_mismatch+checksum_mismatch，删除后 MISSING，恢复后 VERIFIED）。
+- 说明：未拿到云厂商桶凭据前，真实外部 S3 目标仍未实测；同一脚本可直接对 AWS S3/R2/MinIO 等 S3 兼容目标复测。rclone `serve s3` 默认 VFS 目录缓存会导致外部修改文件后短暂读到旧 Content-Length，需加 `--dir-cache-time 1ms`（脚本本机演练对文件改动已间隔 1.5s）。
+- 仅离线脚本与工具，未改动线上服务；全量测试保持 97 passed；代码提交 `203e53b`。
+
 ### 3.1.16 第十六轮：WP-4 治理清理/快照/归档校验定时调度循环（2026-12-21 晚）
 
 - 新增 `app/governance_scheduler.py`（`GovernanceScheduler`），并由 `main.py` lifespan 在 `RELAY_BACKGROUND_TASKS_ENABLED=true` 时启动三条独立循环（首跑延迟与间隔均可配置）：

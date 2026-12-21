@@ -105,6 +105,12 @@ python -m app
   - 清理：`RELAY_GOVERNANCE_ENABLED`、`RELAY_GOVERNANCE_INITIAL_DELAY_SECONDS`（默认 120）、`RELAY_GOVERNANCE_CLEANUP_INTERVAL_SECONDS`（默认 86400），失败写运维事件 `gov_cleanup_schedule_failed`。
   - 快照：`RELAY_GOVERNANCE_SNAPSHOT_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`（默认 300s 首跑 + 86400s），生成 `SCHEDULED` 快照并审计 `governance.snapshot.auto_create`，归档失败/创建失败写 `gov_snapshot_archive_failed`（degraded）/`gov_snapshot_create_failed`（failed）。
   - 归档对象校验：`RELAY_GOVERNANCE_VERIFICATION_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`、`RELAY_GOVERNANCE_VERIFICATION_BATCH_SIZE`（默认 20，优先未校验后再按最久未校验排序）、`RELAY_GOVERNANCE_RESTORE_VERIFICATION_ENABLED`；写审计 `governance.archive_objects.verify_batch`，失败/恢复校验不完整写 `gov_archive_verify_failed`（degraded）或 `gov_archive_verify_job_failed`（failed）。
+- 真实 S3/S3 兼容目标验证脚本：
+  ```bash
+  python scripts/verify_s3_archive.py --endpoint <S3 endpoint> --region <region> --bucket <bucket> --prefix governance/snapshots \
+    --access-key <key> --secret-key <secret> [--session-token <token>] [--storage-dir <本机S3数据根目录>] [--output report.json]
+  ```
+  以 production + `RELAY_GOVERNANCE_ARCHIVE_MODE=s3` 启动临时实例，验证快照 PUT 归档、归档对象注册、verify / restore-verify、下载哈希、批量 verify-batch、stats、lifecycle-policy；提供 `--storage-dir` 时额外验证篡改（CORRUPTED）→恢复（VERIFIED）→删除（MISSING）→恢复（VERIFIED）。已用真实 S3 兼容服务端 rclone `serve s3`（强制 AWS SigV4 鉴权）实测 15 项检查全过；云厂商桶仍可用同一脚本直接复测。
 - WP-5 容量与校准（管理员）：
   - `GET /v1/admin/capacity/report?days=`（模型容量画像、并发/上下文/流量权重建议）
   - `GET /v1/admin/capacity/forecast?days=&horizonDays=`（日预测、增长率、并发风险、维度拆分）

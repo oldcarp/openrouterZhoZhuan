@@ -589,3 +589,22 @@
 ### 23.3 剩余
 
 - 真实 S3 目标环境 verify（需真实 S3 凭据）；拿到真实旧 Java 生产库后按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 执行真实切流/回切。
+
+## 24. 第十七轮：真实 S3 兼容目标归档验证（2026-12-21 晚）
+
+### 24.1 实现
+
+- 新增 `scripts/verify_s3_archive.py`：可对任意 S3 兼容目标执行 production 模式归档全链路验证（快照创建→S3 PUT 归档→归档对象注册→verify→restore-verify→下载哈希→批量 verify-batch→stats→lifecycle-policy；`--storage-dir` 时附篡改/删除/恢复演练），报告不含 Secret。
+- 工具：`relay-infra/tools/rclone-v1.76.1-windows-amd64/rclone.exe`；本地 S3 兼容服务端以 `rclone serve s3 <data> --addr 127.0.0.1:19000 --auth-key <ak>,<sk> --dir-cache-time 1ms --vfs-cache-mode off` 启动，强制 AWS SigV4 鉴权（匿名访问返回 403）。
+
+### 24.2 实测结果（`relay-infra/s3-local/verify-report.json`）
+
+- `passed=true`，15 项检查全过：`service_started_production_s3_mode`、`snapshot_archived_to_s3`、`archive_object_registered`、`s3_verify_verified`、`s3_restore_verify_verified`、`snapshot_download_hash_matches`、`second_snapshot_archived`、`s3_verify_batch_all_verified`、`s3_stats_consistent`、`s3_lifecycle_policy`、`local_s3_object_created`、`s3_tamper_detected_corrupted`、`s3_tamper_restore_verified`、`s3_missing_detected`、`s3_final_restore_verify`。
+- 具体：`archiveLocation=s3://relay-governance/governance/snapshots/governance-snapshot-<id>.json`，payload 85,567 字节、SHA-256 一致；对象 target=S3、objectKey 前缀正确；verify/restore-verify 均 VERIFIED；stats totalObjects=2、byTarget.S3=2、byVerificationStatus.VERIFIED=2；lifecycle archiveMode=s3、s3LifecycleEnabled=true、retentionDays=365；篡改后 `CORRUPTED`（size_mismatch+checksum_mismatch，实际 85,576 vs 预期 85,567），恢复后 `VERIFIED`，删除后 `MISSING`，再次恢复后 `VERIFIED`。
+- 说明：rclone `serve s3` 默认 VFS 目录缓存会对外部直接改文件产生一次旧 Content-Length 读取（初次脚本实测 afterRestore 报 peer closed/大小不符）；加 `--dir-cache-time 1ms --vfs-cache-mode off` 后结果全部正确，属测试服务端缓存行为而非应用缺陷。
+- 全量测试保持 **97 passed**；ruff/compileall 通过；代码提交 `203e53b`；仅离线脚本/工具，未改动线上服务。
+
+### 24.3 仍待（外部凭据）
+
+- 云厂商实际桶（AWS S3/R2/MinIO/兼容服务）验证：拿到 endpoint/bucket/access key/secret 后可直接执行 `scripts/verify_s3_archive.py` 复测；当前无云凭据，未访问真实外部桶。
+- 真实旧 Java 生产库切流/回切。
