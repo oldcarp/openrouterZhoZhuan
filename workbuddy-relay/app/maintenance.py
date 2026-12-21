@@ -1,18 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from .config import Settings
 from .coordination import LeaseLockManager
-from .db import utc_now_ms
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .sessions import SessionService
 
 logger = logging.getLogger(__name__)
-REFRESH_JOB = "job:model-refresh"
-HEALTH_PROBE_JOB = "job:model-health-probe"
+DAILY_MODEL_CHECK_JOB = "job:model-daily-check"
 SESSION_RETENTION_JOB = "job:session-retention"
 
 
@@ -31,75 +30,80 @@ class MaintenanceService:
         self.locks = locks
         self.metrics = metrics
 
-    async def refresh_models(self, provider: Any) -> list[dict[str, Any]] | None:
-        lease = self.locks.try_acquire(REFRESH_JOB, self.settings.relay_coordination_lease_ms)
-        if lease is None:
-            return None
-        await lease.start_heartbeat(self.settings.relay_coordination_lease_ms)
-        try:
-            return await self.models.refresh(provider)
-        finally:
-            await lease.aclose()
-
-    async def probe_models(self, provider: Any) -> dict[str, Any]:
-        lease = self.locks.try_acquire(HEALTH_PROBE_JOB, self.settings.relay_coordination_lease_ms)
+    async def daily_model_check(self, provider: Any) -> dict[str, Any]:
+        """每日免费模型判定：刷新目录 → 每个模型间隔询问 N 次 → 按多数结果决定当日可用性。"""
+        lease = self.locks.try_acquire(
+            DAILY_MODEL_CHECK_JOB, self.settings.relay_coordination_lease_ms
+        )
         if lease is None:
             return {
                 "status": "skipped",
                 "reason": "lease_busy",
-                "probed": 0,
-                "healthy": 0,
-                "unhealthy": 0,
-                "cooldownSkipped": 0,
+                "models": 0,
+                "available": 0,
+                "unavailable": 0,
+                "probes": 0,
                 "results": [],
             }
         await lease.start_heartbeat(self.settings.relay_coordination_lease_ms)
         try:
-            now = utc_now_ms()
-            cooldown_ms = self.settings.relay_health_probe_cooldown_seconds * 1000
-            healthy = 0
-            unhealthy = 0
-            cooldown_skipped = 0
+            await self.models.refresh(provider)
+            attempts = max(1, int(self.settings.relay_daily_model_check_attempts))
+            interval = max(0, int(self.settings.relay_daily_model_check_interval_seconds))
+            required = attempts // 2 + 1
+            models = self.models.list_enabled(include_unavailable=True)
+            probes = 0
+            available = 0
             results: list[dict[str, Any]] = []
-            for model in self.models.list_enabled(include_unavailable=True):
-                last_probed = model.get("last_probed_at")
-                if (
-                    cooldown_ms > 0
-                    and model.get("china_available")
-                    and float(model.get("health_score") or 0.0) > 0.0
-                    and last_probed is not None
-                    and now - int(last_probed) < cooldown_ms
-                ):
-                    cooldown_skipped += 1
-                    continue
-                try:
-                    is_healthy = bool(await provider.probe(model["id"]))
-                except Exception:
-                    logger.exception("model health probe failed model=%s", model["id"])
-                    is_healthy = False
+            for model in models:
+                successes = 0
+                for _ in range(attempts):
+                    if probes > 0 and interval > 0:
+                        await asyncio.sleep(interval)
+                    probes += 1
+                    try:
+                        is_healthy = bool(await provider.probe(model["id"]))
+                    except Exception:
+                        logger.exception("daily model probe failed model=%s", model["id"])
+                        is_healthy = False
+                    successes += int(is_healthy)
+                    self.metrics.model_health_probes.labels(
+                        model=model["id"],
+                        result="true" if is_healthy else "false",
+                    ).inc()
+                is_available = successes >= required
                 self.models.update_health(
                     model["id"],
-                    100.0 if is_healthy else 0.0,
+                    100.0 if is_available else 0.0,
                     mark_probed=True,
-                    available=is_healthy,
+                    available=is_available,
                 )
-                self.metrics.model_health_probes.labels(
-                    model=model["id"],
-                    result="true" if is_healthy else "false",
-                ).inc()
-                if is_healthy:
-                    healthy += 1
-                else:
-                    unhealthy += 1
-                results.append({"modelId": model["id"], "healthy": is_healthy})
-            return {
+                if is_available:
+                    available += 1
+                results.append(
+                    {
+                        "modelId": model["id"],
+                        "attempts": attempts,
+                        "successes": successes,
+                        "available": is_available,
+                    }
+                )
+            summary = {
                 "status": "ok",
-                "probed": healthy + unhealthy,
-                "healthy": healthy,
-                "unhealthy": unhealthy,
-                "cooldownSkipped": cooldown_skipped,
+                "models": len(models),
+                "available": available,
+                "unavailable": len(models) - available,
+                "probes": probes,
+                "requiredSuccesses": required,
                 "results": results,
             }
+            logger.info(
+                "daily model check finished models=%s available=%s probes=%s",
+                len(models),
+                available,
+                probes,
+            )
+            return summary
         finally:
             await lease.aclose()
 

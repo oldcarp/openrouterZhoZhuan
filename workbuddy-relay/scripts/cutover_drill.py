@@ -534,6 +534,7 @@ def run_drill(
         "RELAY_RATE_LIMIT_GLOBAL_RPM": "1000",
         "RELAY_429_BACKOFF_MS": "0",
         "RELAY_BACKGROUND_TASKS_ENABLED": "true",
+        "RELAY_DAILY_MODEL_CHECK_ENABLED": "false",
         "LOG_LEVEL": "INFO",
     }
     log_handle = log_path.open("w", encoding="utf-8")
@@ -1272,6 +1273,7 @@ def run_java_drill(
             "RELAY_RATE_LIMIT_GLOBAL_RPM": "1000",
             "RELAY_429_BACKOFF_MS": "0",
             "RELAY_BACKGROUND_TASKS_ENABLED": "true",
+            "RELAY_DAILY_MODEL_CHECK_ENABLED": "false",
             "LOG_LEVEL": "INFO",
         }
         log_handle = python_log.open("w", encoding="utf-8")

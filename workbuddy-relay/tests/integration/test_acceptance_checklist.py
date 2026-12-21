@@ -413,23 +413,24 @@ def test_model_refresh_imports_all_free_models_with_dynamic_availability(client_
     assert gemma is not None and gemma["china_available"] is False
 
 
-def test_health_probe_cooldown_uses_last_probe_time_not_catalog_refresh(client_factory) -> None:
+def test_daily_model_check_refreshes_catalog_without_prior_manual_refresh(
+    client_factory,
+) -> None:
     provider = FakeProvider(
         models=[refresh_model("z-ai/alpha:free")],
-        probe_results=[True, True],
+        probe_results=[True, False, True],
     )
-    client, _, _ = client_factory(provider, relay_health_probe_cooldown_seconds=900)
+    client, _, _ = client_factory(provider, relay_daily_model_check_interval_seconds=0)
     headers = auth_headers(register_user(client))
-    assert client.post("/v1/models/refresh", headers=headers).status_code == 200
-    services = client.app.state.services
-    first = asyncio.run(services.maintenance.probe_models(provider))
-    assert first["status"] == "ok"
-    assert first["probed"] == 1
-    assert first["cooldownSkipped"] == 0
-    second = asyncio.run(services.maintenance.probe_models(provider))
-    assert second["probed"] == 0
-    assert second["cooldownSkipped"] == 1
-    assert len(provider.probe_calls) == 1
+    result = asyncio.run(client.app.state.services.maintenance.daily_model_check(provider))
+    assert result["status"] == "ok"
+    assert result["models"] == 1
+    assert result["available"] == 1
+    assert result["probes"] == 3
+    model = client.app.state.services.models.find("z-ai/alpha:free")
+    assert model is not None and model["china_available"] is True
+    listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
+    assert listed == {"z-ai/alpha:free"}
 
 
 def test_archive_cleanup_boundaries_dry_run_and_limit_guard(client_factory) -> None:
@@ -520,9 +521,8 @@ def test_audit_sanitizes_sensitive_fields(client_factory) -> None:
 def test_metrics_endpoint_exposes_required_metric_families(client_factory) -> None:
     provider = FakeProvider(
         chat_queue=[region_error(), upstream_response(content="ok")],
-        probe_results=[True],
     )
-    client, _, _ = client_factory(provider, relay_health_probe_cooldown_seconds=0)
+    client, _, _ = client_factory(provider, relay_daily_model_check_interval_seconds=0)
     headers = auth_headers(register_user(client))
     chat = client.post(
         "/v1/chat/completions",
@@ -530,7 +530,7 @@ def test_metrics_endpoint_exposes_required_metric_families(client_factory) -> No
         json={"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
     )
     assert chat.status_code == 200
-    probe = asyncio.run(client.app.state.services.maintenance.probe_models(provider))
+    probe = asyncio.run(client.app.state.services.maintenance.daily_model_check(provider))
     assert probe["status"] == "ok"
     metrics = client.get("/actuator/prometheus")
     assert metrics.status_code == 200

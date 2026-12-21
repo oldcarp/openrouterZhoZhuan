@@ -633,8 +633,8 @@
 - 测试 `tests/integration/test_home_page.py` 1 项；全量 `pytest` **98 passed**（配 PG + Java 演练环境）；ruff/compileall 通过；代码提交 `ffc125d`。
 - 重新发布线上验证：`GET /` 200 `text/html; charset=utf-8`（6,985 字节，包含 WorkBuddy Relay 与 `/docs` 链接，CSP 生效），`/docs` 200。
 
-## 27. 模型可用性动态化（2026-12-21 晚）
+## 27. 模型可用性动态化与每日判定（2026-12-21 晚）
 
 - 问题：`CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新阶段直接过滤 `:free` 模型，当前失败（429/400）或新出现的模型永远不会被探测，无法恢复或加入。
-- 改动：`app/models/service.py` 刷新导入全部 `:free` 模型，移除 `BLOCKED_IDS` 过滤；`china_available` 改为动态可用性（健康探测成功=True、失败=False，跨刷新保留），静态名单仅作新模型初始引导提示；`app/maintenance.py` 探测所有启用模型，不可用或 `health_score=0` 的模型每轮（5 分钟）重探，健康模型保持 15 分钟冷却；`app/main.py` 启动后立即刷新一次再按 24 小时间隔循环。
-- 测试：更新刷新过滤/探测冷却用例，新增 `test_model_availability_follows_health_probes_and_survives_refresh`；全量 `pytest` **99 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+- 改动：`app/models/service.py` 刷新导入全部 `:free` 模型，移除 `BLOCKED_IDS` 过滤；`china_available` 改为动态可用性（状态跨刷新保留），静态名单仅作新模型初始引导提示。`app/maintenance.py` 改为 `daily_model_check`：刷新全部 `:free` 模型后，每个启用模型间隔 `RELAY_DAILY_MODEL_CHECK_INTERVAL_SECONDS`（默认 10 秒）询问 `RELAY_DAILY_MODEL_CHECK_ATTEMPTS`（默认 3）次，≥2 次成功判定当日可用，否则不可用；探测串行间隔执行避免撞免费 RPM 限制。`app/main.py` 启动先执行一次，此后每天 `BUSINESS_TIMEZONE` 本地 00:00 执行；停用原 5 分钟健康探测循环（原方案每天数百至两千余次探测会消耗 OpenRouter 免费 1000 RPD 额度）。
+- 测试：更新刷新/探测用例，新增 `test_daily_model_check_lease_spacing_three_attempts_and_majority`、`test_daily_model_availability_survives_catalog_refresh`、`test_daily_model_check_refreshes_catalog_without_prior_manual_refresh`、`test_seconds_until_next_midnight_is_within_one_day`；全量 `pytest` **100 passed**（配 PG + Java 演练环境），ruff/compileall 通过。

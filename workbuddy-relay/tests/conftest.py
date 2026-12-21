@@ -85,7 +85,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
     values = {
         "runtime_mode": "test",
         "data_dir": tmp_path,
-        "relay_refresh_enabled": False,
+        "relay_daily_model_check_enabled": False,
         "relay_background_tasks_enabled": False,
         "relay_rate_limit_ip_rpm": 1000,
         "relay_rate_limit_global_rpm": 1000,

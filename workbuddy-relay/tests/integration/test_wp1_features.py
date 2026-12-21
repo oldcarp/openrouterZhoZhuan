@@ -170,86 +170,98 @@ def test_session_archive_visibility_restore_continuation_and_cleanup(client_fact
     assert cleanup_audit.json()["totalElements"] == 1
 
 
-def test_health_probe_uses_job_lease_cooldown_and_updates_scores(client_factory) -> None:
+def test_daily_model_check_lease_spacing_three_attempts_and_majority(
+    client_factory, monkeypatch
+) -> None:
     provider = FakeProvider(
         models=[
             refresh_model("z-ai/alpha:free"),
             refresh_model("z-ai/beta:free"),
         ],
-        probe_results=[True, False],
+        probe_results=[True, True, False, False, True, False],
     )
-    client, settings, _ = client_factory(provider, relay_health_probe_cooldown_seconds=0)
+    slept: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr("app.maintenance.asyncio.sleep", fake_sleep)
+    client, _, _ = client_factory(provider, relay_daily_model_check_interval_seconds=3)
     admin_token = register_user(client, "admin")
     headers = auth_headers(admin_token)
-    assert client.post("/v1/models/refresh", headers=headers).status_code == 200
     services = client.app.state.services
 
-    busy = services.locks.try_acquire("job:model-health-probe", 5000)
+    busy = services.locks.try_acquire("job:model-daily-check", 5000)
     assert busy is not None
-    skipped = asyncio.run(services.maintenance.probe_models(provider))
+    skipped = asyncio.run(services.maintenance.daily_model_check(provider))
     assert skipped["status"] == "skipped"
     assert provider.probe_calls == []
     services.locks.release(busy.lock_key, busy.owner_id)
 
-    result = asyncio.run(services.maintenance.probe_models(provider))
+    result = asyncio.run(services.maintenance.daily_model_check(provider))
     assert result["status"] == "ok"
-    assert result["probed"] == 2
-    assert result["healthy"] == 1
-    assert result["unhealthy"] == 1
-    assert sorted(provider.probe_calls) == ["z-ai/alpha:free", "z-ai/beta:free"]
-    scores = sorted(
-        services.models.find(model_id)["health_score"] for model_id in provider.probe_calls
-    )
-    assert scores == [0.0, 100.0]
-
-    settings.relay_health_probe_cooldown_seconds = 900
-    cooled = asyncio.run(services.maintenance.probe_models(provider))
-    assert cooled["status"] == "ok"
-    # 可用模型受 15 分钟冷却保护；不可用模型每轮都会重新探测以便及时恢复
-    assert cooled["probed"] == 1
-    assert cooled["healthy"] == 1
-    assert cooled["cooldownSkipped"] == 1
-    assert len(provider.probe_calls) == 3
-    assert services.models.find("z-ai/beta:free")["china_available"] is True
-    final_lease = services.locks.try_acquire("job:model-health-probe", 5000)
+    assert result["models"] == 2
+    assert result["available"] == 1
+    assert result["unavailable"] == 1
+    assert result["probes"] == 6
+    assert result["requiredSuccesses"] == 2
+    assert slept == [3, 3, 3, 3, 3]
+    assert sorted(provider.probe_calls) == [
+        "z-ai/alpha:free",
+        "z-ai/alpha:free",
+        "z-ai/alpha:free",
+        "z-ai/beta:free",
+        "z-ai/beta:free",
+        "z-ai/beta:free",
+    ]
+    # alpha 2/3 成功 → 当日可用；beta 1/3 成功 → 当日不可用
+    alpha = services.models.find("z-ai/alpha:free")
+    beta = services.models.find("z-ai/beta:free")
+    assert alpha is not None and alpha["china_available"] is True and alpha["health_score"] == 100.0
+    assert alpha["last_probed_at"] is not None
+    assert beta is not None and beta["china_available"] is False and beta["health_score"] == 0.0
+    assert client.get("/v1/models", headers=headers).json()["data"][0]["id"] == "z-ai/alpha:free"
+    final_lease = services.locks.try_acquire("job:model-daily-check", 5000)
     assert final_lease is not None
     services.locks.release(final_lease.lock_key, final_lease.owner_id)
 
 
-def test_model_availability_follows_health_probes_and_survives_refresh(client_factory) -> None:
+def test_daily_model_availability_survives_catalog_refresh(client_factory) -> None:
     provider = FakeProvider(
         models=[
             refresh_model("z-ai/glm-5.3:free"),
             refresh_model("vendor/new:free"),
         ],
-        probe_results=[True, False],
+        probe_results=[True, True, True, True, True, True],
     )
-    client, _, _ = client_factory(provider, relay_health_probe_cooldown_seconds=0)
+    client, _, _ = client_factory(provider, relay_daily_model_check_interval_seconds=0)
     headers = auth_headers(register_user(client))
     assert client.post("/v1/models/refresh", headers=headers).status_code == 200
     services = client.app.state.services
-    # 未知厂商模型初始不在可用集合中，等待健康探测决定
+    # 未知厂商模型初始不在可用集合中，等待每日判定
     assert services.models.find("vendor/new:free")["china_available"] is False
     listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
     assert listed == {"z-ai/glm-5.3:free"}
 
-    first = asyncio.run(services.maintenance.probe_models(provider))
-    assert first["probed"] == 2 and first["unhealthy"] == 1
-    assert services.models.find("vendor/new:free")["china_available"] is False
-
-    provider.probe_results = [True, True]
-    second = asyncio.run(services.maintenance.probe_models(provider))
-    assert second["healthy"] == 2
+    first = asyncio.run(services.maintenance.daily_model_check(provider))
+    assert first["status"] == "ok" and first["available"] == 2
     assert services.models.find("vendor/new:free")["china_available"] is True
     listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
-    assert "vendor/new:free" in listed
-    # 每日目录刷新保留已经探测得到的动态可用性
+    assert listed == {"z-ai/glm-5.3:free", "vendor/new:free"}
+    # 手动目录刷新保留当日动态可用性
     assert client.post("/v1/models/refresh", headers=headers).status_code == 200
     assert services.models.find("vendor/new:free")["china_available"] is True
 
-    provider.probe_results = [True, False]
-    third = asyncio.run(services.maintenance.probe_models(provider))
-    assert third["unhealthy"] == 1
+    provider.probe_results = [True, True, True, True, False, False]
+    second = asyncio.run(services.maintenance.daily_model_check(provider))
+    assert second["status"] == "ok" and second["available"] == 1
     assert services.models.find("vendor/new:free")["china_available"] is False
     listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
     assert listed == {"z-ai/glm-5.3:free"}
+
+
+def test_seconds_until_next_midnight_is_within_one_day() -> None:
+    from app.main import _seconds_until_next_midnight
+
+    delay = _seconds_until_next_midnight("Asia/Shanghai")
+    assert 0 < delay <= 86_400

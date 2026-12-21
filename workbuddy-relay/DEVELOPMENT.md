@@ -97,7 +97,8 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - OpenRouter `/models` 刷新与解析：导入全部 `:free` 模型（不再按静态黑名单/白名单丢弃）。
 - 动态可用性：`china_available` 表示最近一次健康探测是否可用；探测成功置 True、失败置 False；运行时上游失败只降 `health_score`（保留兜底重试），可用性只由探测切换。
 - 刷新时保留已有优先级、启停、健康分、探测时间、限流冷却和动态可用性；新导入模型用引导提示作为初始值（未知厂商默认 False），等待探测决定。
-- 后台刷新在应用启动后立即执行一次，之后按 `RELAY_REFRESH_INTERVAL_SECONDS`（默认 86400）周期执行；健康探测 5 分钟一轮，可用且健康模型受 15 分钟冷却保护，不可用或健康分为 0 的模型每轮重探以便及时恢复。
+- 每日模型检查 `MaintenanceService.daily_model_check`：应用启动先执行一次（保证新进程/新部署有当日名单），此后每天 `BUSINESS_TIMEZONE` 本地 00:00 执行；先刷新全部 `:free` 模型，再对每个启用模型间隔 `RELAY_DAILY_MODEL_CHECK_INTERVAL_SECONDS`（默认 10 秒）询问 `RELAY_DAILY_MODEL_CHECK_ATTEMPTS`（默认 3）次，成功次数达到多数（2/3）才标记当日可用，否则不可用；结果写回 `china_available`、`health_score`（100/0）、`last_probed_at`。
+- 全量探测约 14 模型 × 3 = 42 次/天，远低于 OpenRouter 免费额度（20 RPM / 1000 RPD 档，且每日 00:00 执行基本不与对话冲突）；不再运行 5 分钟周期健康探测循环。
 - `GET /v1/models`
 - `GET /v1/models/status`
 - `POST /v1/models/refresh`
@@ -147,14 +148,14 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `app/coordination.py` 基于 `relay_locks` 实现跨实例短租约：过期接管、owner 校验、释放、过期清理与异步心跳续期。
 - `UpstreamRequestGate` 使用 `upstream:slot:*` 共享槽位约束所有实例合计上游并发；等待超时返回 503 并记录拒绝指标。
 - 非流式、流式首包和完整 SSE 生命周期都持有槽位；正常结束、异常、取消和断流均通过响应级 `finally` 幂等释放槽位及上游连接。
-- 模型刷新、健康探测、会话维护均先获取独立任务租约，避免多实例重复执行。
+- 模型刷新、每日模型检查、会话维护均先获取独立任务租约，避免多实例重复执行。
 
 ### 2.10 管理审计与健康探测
 
 - `app/audit.py` 实现管理审计写入、敏感字段脱敏、条件筛选与分页查询。
 - 已接入审计：`model.disable`、`model.enable`、`model.priority.update`、`model.refresh`、`api_key.create`、`api_key.revoke`、`session.archive.restore`、`session.archive.cleanup`。
 - 新增 `GET /v1/admin/audit`，仅管理员可访问。
-- OpenRouter 客户端新增真实探针请求（`ping`、`max_tokens=1`）；健康探测按上游顺序单并发执行，默认 15 分钟冷却，更新 `health_score` 并记录指标。
+- OpenRouter 客户端探针请求（`ping`、`max_tokens=1`）；每日模型检查串行间隔执行 3 次并记录 `relay_model_health_probes_total`，每模型每天 3 次请求。
 ---
 
 ## 3. 当前验证结果
@@ -216,8 +217,8 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 ### 3.1.19 第十九轮：模型可用性动态化（2026-12-21 晚）
 
 - 背景：此前 `CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新时直接丢弃未在名单内的 `:free` 模型，导致上游临时 429/400 的模型永远无法恢复、新可用模型无法加入。
-- 改动：刷新改为导入全部 `:free` 模型；`china_available` 由健康探测动态维护（成功可用/失败不可用，状态跨刷新保留）；不可用或 `health_score=0` 的模型每轮探测（跳过冷却），健康可用模型保持 15 分钟冷却；`_refresh_loop` 启动即刷新一次；原静态名单仅保留为新模型初始引导提示，移除 `BLOCKED_IDS` 静态过滤。
-- 测试：更新刷新/探测冷却用例并新增 `test_model_availability_follows_health_probes_and_survives_refresh`；全量 `pytest` **99 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+- 改动：刷新改为导入全部 `:free` 模型（移除 `BLOCKED_IDS` 静态过滤）；原静态名单仅作新模型初始引导提示；改为每天本地 00:00（启动先跑一次）执行 `daily_model_check`：刷新目录后每个启用模型间隔 10 秒询问 3 次（`RELAY_DAILY_MODEL_CHECK_*`），≥2 次成功则当日可用（`china_available=true/health_score=100`），否则不可用；状态跨手动刷新保留；原 5 分钟健康探测循环停用（原设计每天约 576–2688 次探测会耗尽 OpenRouter 免费 1000 RPD 额度）。
+- 测试：更新刷新/探测用例并新增 `test_daily_model_check_lease_spacing_three_attempts_and_majority`、`test_daily_model_availability_survives_catalog_refresh`、`test_daily_model_check_refreshes_catalog_without_prior_manual_refresh`、`test_seconds_until_next_midnight_is_within_one_day`；全量 `pytest` **100 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
 
 ### 3.1.18 第十八轮：根路径友好首页（2026-12-21 晚）
 

@@ -4,7 +4,9 @@ import asyncio
 import contextlib
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
@@ -177,17 +179,10 @@ def create_app(
         background_tasks: list[asyncio.Task] = []
         if settings.relay_background_tasks_enabled:
             if (
-                settings.relay_refresh_enabled
+                settings.relay_daily_model_check_enabled
                 and settings.openrouter_api_key.strip()
-                and settings.relay_refresh_interval_seconds > 0
             ):
-                background_tasks.append(asyncio.create_task(_refresh_loop(services)))
-            if (
-                settings.relay_health_probe_enabled
-                and settings.openrouter_api_key.strip()
-                and settings.relay_health_probe_interval_seconds > 0
-            ):
-                background_tasks.append(asyncio.create_task(_health_probe_loop(services)))
+                background_tasks.append(asyncio.create_task(_daily_model_check_loop(services)))
             if settings.relay_session_cleanup_enabled:
                 background_tasks.append(asyncio.create_task(_session_maintenance_loop(services)))
             if settings.relay_alert_enabled:
@@ -248,23 +243,21 @@ def create_app(
     return app
 
 
-async def _refresh_loop(services: Services) -> None:
-    while True:
-        try:
-            await services.maintenance.refresh_models(services.provider)
-        except Exception:
-            logger.exception("scheduled model refresh failed")
-        await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
+def _seconds_until_next_midnight(timezone_name: str) -> float:
+    tz = ZoneInfo(timezone_name)
+    now = datetime.now(tz)
+    next_midnight = datetime.combine(now.date() + timedelta(days=1), time.min, tzinfo=tz)
+    return max(1.0, (next_midnight - now).total_seconds())
 
 
-async def _health_probe_loop(services: Services) -> None:
-    await asyncio.sleep(services.settings.relay_health_probe_initial_delay_seconds)
+async def _daily_model_check_loop(services: Services) -> None:
+    """启动先跑一次确保新进程有当日名单；此后每天本地 00:00 刷新并重新判定。"""
     while True:
         try:
-            await services.maintenance.probe_models(services.provider)
+            await services.maintenance.daily_model_check(services.provider)
         except Exception:
-            logger.exception("scheduled model health probe failed")
-        await asyncio.sleep(services.settings.relay_health_probe_interval_seconds)
+            logger.exception("daily model check failed")
+        await asyncio.sleep(_seconds_until_next_midnight(services.settings.business_timezone))
 
 
 async def _session_maintenance_loop(services: Services) -> None:
