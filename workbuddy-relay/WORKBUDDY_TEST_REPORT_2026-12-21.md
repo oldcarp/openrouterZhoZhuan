@@ -544,3 +544,19 @@
 
 - 旧 Java 服务在演练中加载的是自身默认模型目录（2 个 glm 模型），新 Python 服务刷新模拟上游 3 个模型后完成切换验证；旧库数据仍为真实 Java 生成（用户/Key/会话/额度/审计结构与时区/epoch ms 真实落库）。
 - 本次仅补齐演练工具（仓库外 JDK/Maven 与构建产物 `target/openrouter-relay-1.0.0.jar`）与演练脚本能力，未改动线上服务、未重新部署。
+
+## 22. 第十五轮：WP-3 收尾——管理员 Key、配额与租户路由（2026-12-21 晚）
+
+### 22.1 实现内容
+
+- `app/api/admin_access.py` 新增 3 组管理员路由（`main.py` 注册）：
+  - `/v1/admin/keys`：分页列表（`userId` 过滤、`page`/`size` 1..100）、详情、`revoke`/`enable`、`expiry`（可清除，支持 epoch ms 或 ISO-8601，按 `BUSINESS_TIMEZONE`）、`rate-limit`（0..100000）；响应 `ApiKeySummaryResponse`（含 `expired`，不泄露 key_hash/apiKey）；审计 `api_key.revoke/enable/expiry.update/rate_limit.update`。
+  - `/v1/admin/quotas/{apiKeyId}`：GET 有效策略+当日用量+按模型 items；PUT 经 `PolicyService.update_quota_limits` 写 API_KEY 级策略并支持 `resetToday` 清理当日 `api_key_quotas`；审计 `quota.adjust`/`quota.adjust.reset`。
+  - `/v1/admin/users/{userId}/tenant`：调用 `PolicyService.assign_tenant`，返回 `{user_id,tenant_id}`，审计 `user.tenant.update`。
+- 服务层 `AuthService` 增加 Key 管理方法，`QuotaService` 增加快照/调整/当日重置方法；缓存失效沿用策略服务。
+- 测试 `tests/integration/test_wp3_admin_access.py` 2 项；全量 `pytest` **94 passed**（配 PG + Java 演练环境，耗时 82.07s）/ 93 passed + 1 skipped（仅 PG）/ 89 passed + 5 skipped（无 PG 无 Java）；ruff、compileall 通过；代码提交 `0f87097`。
+
+### 22.2 说明
+
+- 管理员 Key 过期时间沿用 Python 现有 API 的 epoch ms 表示，同时兼容旧 Java 的 ISO-8601 字符串输入；响应 createdAt/expiresAt/lastUsedAt 为 epoch ms。
+- 本轮新路由需重新发布后在线上生效（发布前另行确认）；未改变既有 WP-3 策略/调度行为。

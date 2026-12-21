@@ -213,6 +213,17 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.15 第十五轮：WP-3 收尾——管理员 Key、配额与租户路由（2026-12-21 晚）
+
+- 新增 `app/api/admin_access.py`（三组管理员路由，全部 `AdminDep` 鉴权）并注册到 `main.py`：
+  - `GET /v1/admin/keys?userId=&page=&size=`：分页（size 1..100，按 created_at desc,id desc），响应 `{page,size,totalElements,totalPages,items[ApiKeySummaryResponse]}`；`GET /v1/admin/keys/{keyId}`；`POST /{keyId}/revoke|enable`；`PUT /{keyId}/expiry`（body 可省略/`expiresAt=null` 清除；支持 epoch ms 或 ISO-8601 字符串按 `BUSINESS_TIMEZONE` 解释）；`PUT /{keyId}/rate-limit`（必填 0..100000，拒绝 bool/空）；不存在返回 404「API Key 不存在」。响应字段 `id/userId/prefix/name/enabled/expired/rateLimitRpm/createdAt/expiresAt/lastUsedAt`（不返回 key_hash/apiKey）。审计：`api_key.revoke`/`api_key.enable`（details userId, enabled）、`api_key.expiry.update`（userId, expiresAt）、`api_key.rate_limit.update`（userId, rateLimitRpm）。
+  - `GET /v1/admin/quotas/{apiKeyId}`：先校验 Key 存在（404），返回有效策略 `dailyTokenLimit/requestWindowLimit/schedulingPriorityLimit/schedulingWeight`、当日 `totalUsedTokens/totalRequests` 与按模型排序的 `items[modelId,usedTokens,tokenLimit,requestWindowUsed,requestWindowLimit]`。
+  - `PUT /v1/admin/quotas/{apiKeyId}`：`dailyTokenLimit`/`requestWindowLimit`（>=0 整数）经 `PolicyService.update_quota_limits` 写 API_KEY 级策略并失效缓存；`resetToday=true` 删除当日 `api_key_quotas` 行；至少调整一项或 resetToday 否则 400；审计 `quota.adjust` / `quota.adjust.reset`（含 totalUsedTokens/totalRequests）。
+  - `PUT /v1/admin/users/{userId}/tenant`：体 `{"tenantId": "..."}` 经 `PolicyService.assign_tenant` 校验（非空 <=128 且匹配 `[A-Za-z0-9._:@-]+`）并更新用户；不存在 404；响应 `{"user_id","tenant_id"}`；审计 `user.tenant.update`（USER, user_id, tenantId）。
+- 服务层：`AuthService` 增加 `key_summary`/`list_keys_page`/`find_key`/`set_key_enabled`/`update_key_expiry`/`update_key_rate_limit`；`QuotaService` 增加 `admin_snapshot`/`admin_reset_today`/`admin_quota_adjust`。
+- 测试 `tests/integration/test_wp3_admin_access.py` 2 项：Key 管理员分页/过滤/详情/过期（ms、ISO、过去、清除）/限流边界/吊销后鉴权 401 与启用恢复/审计 details/权限 401/403/404；配额快照/调整后策略生效/重置当日/参数校验/审计、租户分配后 TENANT 策略继承/API_KEY 优先级/非法 tenant/缺用户/审计/普通用户 403。
+- 全量 `pytest` **94 passed**（配 PG + Java 演练环境）/ 93 passed + 1 skipped（仅 PG）/ 89 passed + 5 skipped（无 PG 无 Java）；ruff、compileall 通过；代码提交 `0f87097`。
+
 ### 3.1.14 第十四轮：WP-7 真实冒烟与切换/回滚演练（2026-12-21 晚）
 
 - 新增 `scripts/smoke_test.py`：可复用真实冒烟（`--share-url` 取平台 cookie 或 `--base-url`，Key 默认读环境变量 `RELAY_SMOKE_API_KEY` 不落报告）。覆盖 `/actuator/health`/`/actuator/info` 版本、未认证 401、模型列表与刷新、非流式正文+`x_relay.quota_used`、SSE 增量+`[DONE]`、`session_id` 续聊与历史消息数、`GET /v1/admin/backup/sqlite` 下载+`PRAGMA integrity_check`+迁移版本数（可选保存备份）、Prometheus 关键指标族；输出 JSON 报告与失败码。
