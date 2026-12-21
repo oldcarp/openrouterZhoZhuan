@@ -489,3 +489,34 @@
 
 - 拿到旧 Java 生产库（SQLite 文件或 PostgreSQL 只读连接）后，用同一脚本做真实导出/导入/登录+Key+归档会话核对，并按 §16 执行切换与回滚演练（WP-7）。
 - 治理快照文件搬迁需显式提供 `--snapshot-files-source` 与 `--snapshot-files-target`；本次真实备份演练未包含归档文件目录。
+
+## 20. 第十四轮：WP-7 真实冒烟与切换/回滚演练（2026-12-21 晚）
+
+### 20.1 实现内容
+
+- `scripts/smoke_test.py`：可复用真实冒烟客户端（`--share-url`/`--base-url`，`RELAY_SMOKE_API_KEY` 或 `--api-key`，报告不含 Secret），检查健康/版本/未认证 401/模型列表与刷新/非流式正文+`x_relay`/SSE 增量与 `[DONE]`/会话续接/在线 SQLite 备份完整性（`PRAGMA integrity_check`、表数、迁移数）/Prometheus 指标；可选 `--backup-out` 保存备份。
+- `scripts/cutover_drill.py`：隔离目录完整切换→观察→回滚演练（旧 Java SQLite 样本→WP-6 ETL→production 模式新实例 + 模拟上游→403/429 切换→冒烟→观察窗延迟/RSS/PID/Prometheus/locks→停服保存新版增量→校验旧库未变/副本可恢复），输出 `report.json`。
+- `app/api/health.py`：`_process_rss_mb` 增加 Windows 实现（Linux `/proc` 保留），`/actuator/info` 字段不变。
+- `docs/CUTOVER_ROLLBACK_RUNBOOK.md`：切换前检查、切换步骤、回滚触发/步骤（RTO<5 分钟、旧库只读保留、新版增量不覆盖旧库）、记录模板、演练说明与局限。
+- 测试 `tests/integration/test_wp7_cutover.py` 1 项；全量 `pytest` **91 passed**（配本机 PG）/ 87 passed + 4 skipped（无 PG）；ruff、compileall 通过；提交 `684efd3`（代码）。
+
+### 20.2 本地切换/回滚演练结果（`relay-infra/cutover-drill/report.json`）
+
+- `passed=true`，`failedChecks=[]`，总耗时 3.29s。
+- 16 项检查全通过：health_up、build_version、unauthenticated_rejected、legacy_password_login、legacy_api_key_auth、models_refresh、switch_403_429_to_success（模型 a 403 region + b 429×2 后切换到 c 成功且 `/v1/switches` 有记录）、non_stream_chat、stream_sse_done、session_continuation（历史消息 4 条）、archived_session_restore、online_backup_integrity（`integrity=ok`）、governance_snapshot（ARCHIVED）、observation_zero_failures（同 PID）、observation_memory_bounded、observation_locks_clean（`relay_locks`=0）。
+- ETL：8 张旧表全部 imported，源/目标行数与规范化哈希一致。
+- 观察窗口 12 次混合请求（含 1/3 流式）：0 失败，平均延迟 29.15ms，P95 38.83ms，最大 43.32ms；`rssMb` 86.14→86.32 MB（Δ+0.18 MB）；单 PID；Prometheus 含 chat/upstream 指标。
+- 回滚：停新实例耗时 0.0s（优雅退出）；新版增量备份 `rollback/new-data-after-switch.db` `integrity=ok`；旧库 SHA-256/行数/完整性检查均未变化，副本恢复哈希与基线一致；`rollbackReadySeconds=0.0`。
+- 说明：演练环境无 JDK，未真正启动旧 Java 进程，验证项为旧库未被新版写入、备份可校验与原样恢复。
+
+### 20.3 线上真实上游冒烟（`relay-infra/monitor/results/wp7_real_smoke.json`）
+
+- 线上实例（`openrouter-relay-54907`，PID 3272，版本 0.1.0）+ 真实 OpenRouter 上游：`passed=true`，`failedChecks=[]`。
+- 结果：health UP；未认证 `/v1/models` 401；模型列表 6 个，刷新 200（1.79s，6 个模型）；非流式 200（model `nvidia/nemotron-3.5-lightning:free`，正文 `pong`，`x_relay.quota_used=418`、`session_id` 存在、`switched=true`（真实上游触发切换））；流式 200 `text/event-stream`、26 个内容增量、27 个 data 事件、含 `[DONE]`；会话续接 200 同 session、历史消息 4 条；在线备份 200，712,704 字节，`PRAGMA integrity_check=ok`，23 张表，迁移数 7（0001→0007），已保存到 `relay-infra/backups/wp7-pre-rollback.db`（SHA-256 `a9f1e021...`）；Prometheus 200 含 chat/upstream/switch/alert 指标族；`/actuator/info` `rssMb=97.5`。
+- 首轮冒烟暴露并修正脚本自身问题：备份请求未带 Key 导致 401（已改为携带 `x-relay-api-key`）；32 tokens 对推理模型不足以产出正文（改为 128/64 并重跑通过）。线上脚本修正后复测通过。
+- 本轮仅有 `health.py` 跨平台 RSS 辅助与离线脚本变化，线上行为一致，未重新部署；待后续有新线上变更时一并发布。
+
+### 20.4 剩余 / 未完成
+
+- 拿到旧 Java 生产库与旧服务运行环境后，按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 做一次真实切流与真实回切（本机无 JDK）。
+- 可选收尾：WP-3 `keys/quotas/tenant` 路由尾巴、WP-4 治理清理/快照定时调度循环、真实 S3 verify。

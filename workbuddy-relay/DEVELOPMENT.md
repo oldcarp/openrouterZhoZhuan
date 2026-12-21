@@ -213,6 +213,16 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.14 第十四轮：WP-7 真实冒烟与切换/回滚演练（2026-12-21 晚）
+
+- 新增 `scripts/smoke_test.py`：可复用真实冒烟（`--share-url` 取平台 cookie 或 `--base-url`，Key 默认读环境变量 `RELAY_SMOKE_API_KEY` 不落报告）。覆盖 `/actuator/health`/`/actuator/info` 版本、未认证 401、模型列表与刷新、非流式正文+`x_relay.quota_used`、SSE 增量+`[DONE]`、`session_id` 续聊与历史消息数、`GET /v1/admin/backup/sqlite` 下载+`PRAGMA integrity_check`+迁移版本数（可选保存备份）、Prometheus 关键指标族；输出 JSON 报告与失败码。
+- 新增 `scripts/cutover_drill.py`：隔离目录自动切换/回滚演练。生成旧 Java 结构 SQLite 样本库→WP-6 导出/ETL 导入与登录/Key 校验→以 production 模式（独立端口、模拟上游）启动新实例→健康/版本/401/旧口令登录/旧 Key 鉴权/模型刷新→模型优先级设置后 403 region + 429×2 切换到备用模型成功→非流式/SSE/续接/归档会话恢复/在线 SQLite 备份/治理快照→观察窗口混合请求统计延迟、失败、`pid`、`rssMb`、Prometheus、`relay_locks` 残留→优雅停服并保存新版增量备份→校验旧库 SHA-256/行数/完整性未变且副本恢复哈希一致；输出 `<dir>/report.json`，失败返回非零。
+- `app/api/health.py` 的 `_process_rss_mb` 增加 Windows `GetProcessMemoryInfo` 实现（Linux `/proc/self/statm` 保留），使本地 Windows 演练也能记录真实 RSS；`/actuator/info` 返回字段不变。
+- 新增 `docs/CUTOVER_ROLLBACK_RUNBOOK.md`：角色记录表、切换前 9 项检查、切换步骤与观察窗口指标/阈值、回滚触发条件、回滚步骤（RTO < 5 分钟、旧库只读保留、新版增量只备份不覆盖旧库）、演练方法与本次记录；手册中明确本机无 JDK 无法真正启动旧 Java 进程，生产切换前需在旧服务环境实际回切一次。
+- 测试 `tests/integration/test_wp7_cutover.py` 1 项：子进程执行演练并断言 16 项检查、ETL 8 表、观察窗口 0 失败/同 PID/locks=0、回滚旧库哈希/行数/完整性/副本一致、新版备份完整性、报告不含生成口令与明文 Key。全量 `pytest` **91 passed**（配 PG）/ 87 passed + 4 skipped（无 PG）；ruff、compileall 通过。
+- 真实上游与演练结果见 `WORKBUDDY_TEST_REPORT_2026-12-21.md` §20；演练产物 `relay-infra/cutover-drill/report.json`，线上真实冒烟 `relay-infra/monitor/results/wp7_real_smoke.json`。
+- 说明：本轮仅 `health.py` 跨平台 RSS 辅助变化（Linux 线上行为一致），未重新发布线上实例；未改动线上 API。
+
 ### 3.1.13 第十三轮：WP-6 旧 Java 数据 ETL（2026-12-21 晚）
 
 - 新增 `app/legacy_etl.py`：20 张旧表只读导出、字段规范化与目标导入、双遍校验报告。
