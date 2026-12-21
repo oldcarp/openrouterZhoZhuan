@@ -9,13 +9,8 @@ from ..db import MODELS, Database, utc_now_ms
 from ..errors import ApiError
 from ..provider.openrouter import UpstreamError
 
-BLOCKED_IDS = {
-    "meta/muse-ember-1.1:free",
-    "liquid/lfm-3-1.7b:free",
-    "scaledown/toolcall-fast:free",
-}
-
-# 经中国大陆网络实测可直连的免费模型白名单（2026-12-21 验证返回 200）
+# 初始引导提示：仅用于首次导入模型时的默认可用性（True），实际可用性由健康探测动态维护。
+# 当前可用 = 最近一次探测成功；探测失败/运行时上游故障会标记不可用，后续探测成功会再次启用。
 CHINA_AVAILABLE_MODEL_IDS = {
     "nvidia/nemotron-3.5-lightning:free",
     "nvidia/nemotron-3.5-super-vl:free",
@@ -76,6 +71,7 @@ DEFAULT_MODELS: list[dict[str, Any]] = [
 
 
 def is_china_available(model_id: str) -> bool:
+    """首次导入时的可用性引导提示；不代表永久白名单，动态状态由探测结果覆盖。"""
     return model_id in CHINA_AVAILABLE_MODEL_IDS or model_id.startswith(
         CHINA_AVAILABLE_PREFIXES
     )
@@ -140,18 +136,12 @@ class ModelService:
             for model in DEFAULT_MODELS:
                 self._insert_model(conn, {**model, "updated_at": now})
 
-    def list_enabled(self) -> list[dict[str, Any]]:
+    def list_enabled(self, include_unavailable: bool = False) -> list[dict[str, Any]]:
         with self.database.engine.connect() as conn:
-            rows = (
-                conn.execute(
-                    select(MODELS).where(
-                        MODELS.c.enabled.is_(True),
-                        MODELS.c.china_available.is_(True),
-                    )
-                )
-                .mappings()
-                .all()
-            )
+            query = select(MODELS).where(MODELS.c.enabled.is_(True))
+            if not include_unavailable:
+                query = query.where(MODELS.c.china_available.is_(True))
+            rows = conn.execute(query).mappings().all()
         return sorted((self._row_to_model(row) for row in rows), key=self._sort_key)
 
     def list_all(self) -> list[dict[str, Any]]:
@@ -176,9 +166,6 @@ class ModelService:
             for item in raw_models
             if ":free" in str(item.get("id") or "")
         ]
-        parsed = [
-            model for model in parsed if model["id"] not in BLOCKED_IDS and model["china_available"]
-        ]
         if not parsed:
             parsed = [{**model, "updated_at": utc_now_ms()} for model in DEFAULT_MODELS]
 
@@ -193,6 +180,8 @@ class ModelService:
                 model["last_probed_at"] = previous["last_probed_at"]
                 model["rate_limited_until"] = previous["rate_limited_until"]
                 model["rate_limit_count"] = previous["rate_limit_count"]
+                # 动态可用性：保留探测/运行时状态，不被首次引导提示覆盖
+                model["china_available"] = previous["china_available"]
             model["updated_at"] = utc_now_ms()
             deduped[model["id"]] = model
 
@@ -226,10 +215,18 @@ class ModelService:
                 .values(rate_limited_until=None, updated_at=utc_now_ms())
             )
 
-    def update_health(self, model_id: str, health_score: float, mark_probed: bool = False) -> None:
-        values = {"health_score": health_score, "updated_at": utc_now_ms()}
+    def update_health(
+        self,
+        model_id: str,
+        health_score: float,
+        mark_probed: bool = False,
+        available: bool | None = None,
+    ) -> None:
+        values: dict[str, Any] = {"health_score": health_score, "updated_at": utc_now_ms()}
         if mark_probed:
             values["last_probed_at"] = utc_now_ms()
+        if available is not None:
+            values["china_available"] = available
         with self.database.engine.begin() as conn:
             conn.execute(MODELS.update().where(MODELS.c.id == model_id).values(**values))
 

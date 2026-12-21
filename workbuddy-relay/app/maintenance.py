@@ -61,10 +61,12 @@ class MaintenanceService:
             unhealthy = 0
             cooldown_skipped = 0
             results: list[dict[str, Any]] = []
-            for model in self.models.list_enabled():
+            for model in self.models.list_enabled(include_unavailable=True):
                 last_probed = model.get("last_probed_at")
                 if (
                     cooldown_ms > 0
+                    and model.get("china_available")
+                    and float(model.get("health_score") or 0.0) > 0.0
                     and last_probed is not None
                     and now - int(last_probed) < cooldown_ms
                 ):
@@ -76,7 +78,10 @@ class MaintenanceService:
                     logger.exception("model health probe failed model=%s", model["id"])
                     is_healthy = False
                 self.models.update_health(
-                    model["id"], 100.0 if is_healthy else 0.0, mark_probed=True
+                    model["id"],
+                    100.0 if is_healthy else 0.0,
+                    mark_probed=True,
+                    available=is_healthy,
                 )
                 self.metrics.model_health_probes.labels(
                     model=model["id"],

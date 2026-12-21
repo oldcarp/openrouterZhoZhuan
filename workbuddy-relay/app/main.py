@@ -249,7 +249,6 @@ def create_app(
 
 
 async def _refresh_loop(services: Services) -> None:
-    await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
     while True:
         try:
             await services.maintenance.refresh_models(services.provider)

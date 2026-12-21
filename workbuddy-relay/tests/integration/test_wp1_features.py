@@ -205,8 +205,51 @@ def test_health_probe_uses_job_lease_cooldown_and_updates_scores(client_factory)
     settings.relay_health_probe_cooldown_seconds = 900
     cooled = asyncio.run(services.maintenance.probe_models(provider))
     assert cooled["status"] == "ok"
-    assert cooled["cooldownSkipped"] == 2
-    assert len(provider.probe_calls) == 2
+    # 可用模型受 15 分钟冷却保护；不可用模型每轮都会重新探测以便及时恢复
+    assert cooled["probed"] == 1
+    assert cooled["healthy"] == 1
+    assert cooled["cooldownSkipped"] == 1
+    assert len(provider.probe_calls) == 3
+    assert services.models.find("z-ai/beta:free")["china_available"] is True
     final_lease = services.locks.try_acquire("job:model-health-probe", 5000)
     assert final_lease is not None
     services.locks.release(final_lease.lock_key, final_lease.owner_id)
+
+
+def test_model_availability_follows_health_probes_and_survives_refresh(client_factory) -> None:
+    provider = FakeProvider(
+        models=[
+            refresh_model("z-ai/glm-5.3:free"),
+            refresh_model("vendor/new:free"),
+        ],
+        probe_results=[True, False],
+    )
+    client, _, _ = client_factory(provider, relay_health_probe_cooldown_seconds=0)
+    headers = auth_headers(register_user(client))
+    assert client.post("/v1/models/refresh", headers=headers).status_code == 200
+    services = client.app.state.services
+    # 未知厂商模型初始不在可用集合中，等待健康探测决定
+    assert services.models.find("vendor/new:free")["china_available"] is False
+    listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
+    assert listed == {"z-ai/glm-5.3:free"}
+
+    first = asyncio.run(services.maintenance.probe_models(provider))
+    assert first["probed"] == 2 and first["unhealthy"] == 1
+    assert services.models.find("vendor/new:free")["china_available"] is False
+
+    provider.probe_results = [True, True]
+    second = asyncio.run(services.maintenance.probe_models(provider))
+    assert second["healthy"] == 2
+    assert services.models.find("vendor/new:free")["china_available"] is True
+    listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
+    assert "vendor/new:free" in listed
+    # 每日目录刷新保留已经探测得到的动态可用性
+    assert client.post("/v1/models/refresh", headers=headers).status_code == 200
+    assert services.models.find("vendor/new:free")["china_available"] is True
+
+    provider.probe_results = [True, False]
+    third = asyncio.run(services.maintenance.probe_models(provider))
+    assert third["unhealthy"] == 1
+    assert services.models.find("vendor/new:free")["china_available"] is False
+    listed = {item["id"] for item in client.get("/v1/models", headers=headers).json()["data"]}
+    assert listed == {"z-ai/glm-5.3:free"}

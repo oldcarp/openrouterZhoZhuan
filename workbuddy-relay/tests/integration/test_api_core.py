@@ -57,7 +57,7 @@ def test_health_auth_roles_and_key_hash_storage(client_factory) -> None:
     assert admin_token not in hashes
 
 
-def test_model_refresh_filters_non_free_and_non_china_models(client_factory) -> None:
+def test_model_refresh_imports_free_models_and_uses_bootstrap_availability(client_factory) -> None:
     provider = FakeProvider(
         models=[
             refresh_model("z-ai/alpha:free"),
@@ -71,11 +71,13 @@ def test_model_refresh_filters_non_free_and_non_china_models(client_factory) -> 
 
     refreshed = client.post("/v1/models/refresh", headers=headers)
     assert refreshed.status_code == 200
-    assert refreshed.json()["models"] == ["z-ai/alpha:free"]
+    assert set(refreshed.json()["models"]) == {"z-ai/alpha:free", "vendor/blocked:free"}
     status = client.get("/v1/models/status", headers=headers)
     assert status.status_code == 200
     assert [item["model_id"] for item in status.json()] == ["z-ai/alpha:free"]
     assert status.json()[0]["china_available"] is True
+    blocked = client.app.state.services.models.find("vendor/blocked:free")
+    assert blocked is not None and blocked["china_available"] is False
 
 
 def test_non_stream_failover_records_quota_switch_and_session(client_factory) -> None:

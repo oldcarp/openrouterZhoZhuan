@@ -94,10 +94,10 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 `app/models/service.py`、`app/api/models.py` 已实现：
 
 - 默认模型目录（当前包含 2 个中国区可用 GLM 模型）。
-- OpenRouter `/models` 刷新与解析。
-- `:free` 过滤、旧黑名单过滤、中国区可用性过滤。
-- `input_modalities`、`supported_parameters`、reasoning/tools、价格和上下文解析。
-- 刷新时保留已有优先级、启停、健康分和冷却状态。
+- OpenRouter `/models` 刷新与解析：导入全部 `:free` 模型（不再按静态黑名单/白名单丢弃）。
+- 动态可用性：`china_available` 表示最近一次健康探测是否可用；探测成功置 True、失败置 False；运行时上游失败只降 `health_score`（保留兜底重试），可用性只由探测切换。
+- 刷新时保留已有优先级、启停、健康分、探测时间、限流冷却和动态可用性；新导入模型用引导提示作为初始值（未知厂商默认 False），等待探测决定。
+- 后台刷新在应用启动后立即执行一次，之后按 `RELAY_REFRESH_INTERVAL_SECONDS`（默认 86400）周期执行；健康探测 5 分钟一轮，可用且健康模型受 15 分钟冷却保护，不可用或健康分为 0 的模型每轮重探以便及时恢复。
 - `GET /v1/models`
 - `GET /v1/models/status`
 - `POST /v1/models/refresh`
@@ -212,6 +212,12 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `TEST_DATABASE_URL` 指向该 PG：`pytest -q` → **60 passed**（含 4 项真实 PG 集成测试）；生产模式 + `DATABASE_URL` 指向 PG 启动冒烟通过：health UP、注册/管理接口 200、`schema_migrations` 0001→0003、11 张表，进程重启与 PG 停启后数据保留（迁移幂等）。
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
+
+### 3.1.19 第十九轮：模型可用性动态化（2026-12-21 晚）
+
+- 背景：此前 `CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新时直接丢弃未在名单内的 `:free` 模型，导致上游临时 429/400 的模型永远无法恢复、新可用模型无法加入。
+- 改动：刷新改为导入全部 `:free` 模型；`china_available` 由健康探测动态维护（成功可用/失败不可用，状态跨刷新保留）；不可用或 `health_score=0` 的模型每轮探测（跳过冷却），健康可用模型保持 15 分钟冷却；`_refresh_loop` 启动即刷新一次；原静态名单仅保留为新模型初始引导提示，移除 `BLOCKED_IDS` 静态过滤。
+- 测试：更新刷新/探测冷却用例并新增 `test_model_availability_follows_health_probes_and_survives_refresh`；全量 `pytest` **99 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
 
 ### 3.1.18 第十八轮：根路径友好首页（2026-12-21 晚）
 

@@ -372,7 +372,7 @@ def test_stream_midstream_failure_releases_slot_and_does_not_switch(client_facto
     assert services.metrics.render().decode("utf-8").count("relay_upstream_queue_active 0.0") == 1
 
 
-def test_model_refresh_allows_verified_china_free_models(client_factory) -> None:
+def test_model_refresh_imports_all_free_models_with_dynamic_availability(client_factory) -> None:
     provider = FakeProvider(
         models=[
             refresh_model("z-ai/glm-5.3:free"),
@@ -391,14 +391,26 @@ def test_model_refresh_allows_verified_china_free_models(client_factory) -> None
     refreshed = client.post("/v1/models/refresh", headers=headers)
     assert refreshed.status_code == 200
     ids = set(refreshed.json()["models"])
-    assert {
+    assert ids == {
         "z-ai/glm-5.3:free",
         "nvidia/nemotron-3.5-lightning:free",
         "~recursive/flint-latest:free",
         "nvidia/nemotron-3.5-super-vl:free",
-    }.issubset(ids)
-    assert "google/gemma-4-31b-it:free" not in ids
-    assert "nvidia/nemotron-3-ultra-550b-a55b:free" not in ids
+        "google/gemma-4-31b-it:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+    }
+    status_ids = {
+        item["model_id"] for item in client.get("/v1/models/status", headers=headers).json()
+    }
+    assert status_ids == {
+        "z-ai/glm-5.3:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "~recursive/flint-latest:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+    }
+    services = client.app.state.services
+    gemma = services.models.find("google/gemma-4-31b-it:free")
+    assert gemma is not None and gemma["china_available"] is False
 
 
 def test_health_probe_cooldown_uses_last_probe_time_not_catalog_refresh(client_factory) -> None:

@@ -632,3 +632,9 @@
 - 首页内容：运行状态/版本徽标、Swagger `/docs` 与 OpenAPI 按钮、鉴权说明（平台域名用 `x-relay-api-key`，本地可用 Bearer）、非流式/流式 curl 示例、常用端点表格（含 `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/...`、`/api/tags`、`/v1/sessions` 等），标注管理接口需管理员 Key 且页面不含任何凭据；响应带 CSP 与 nosniff。
 - 测试 `tests/integration/test_home_page.py` 1 项；全量 `pytest` **98 passed**（配 PG + Java 演练环境）；ruff/compileall 通过；代码提交 `ffc125d`。
 - 重新发布线上验证：`GET /` 200 `text/html; charset=utf-8`（6,985 字节，包含 WorkBuddy Relay 与 `/docs` 链接，CSP 生效），`/docs` 200。
+
+## 27. 模型可用性动态化（2026-12-21 晚）
+
+- 问题：`CHINA_AVAILABLE_MODEL_IDS/PREFIXES` 静态白名单在刷新阶段直接过滤 `:free` 模型，当前失败（429/400）或新出现的模型永远不会被探测，无法恢复或加入。
+- 改动：`app/models/service.py` 刷新导入全部 `:free` 模型，移除 `BLOCKED_IDS` 过滤；`china_available` 改为动态可用性（健康探测成功=True、失败=False，跨刷新保留），静态名单仅作新模型初始引导提示；`app/maintenance.py` 探测所有启用模型，不可用或 `health_score=0` 的模型每轮（5 分钟）重探，健康模型保持 15 分钟冷却；`app/main.py` 启动后立即刷新一次再按 24 小时间隔循环。
+- 测试：更新刷新过滤/探测冷却用例，新增 `test_model_availability_follows_health_probes_and_survives_refresh`；全量 `pytest` **99 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
