@@ -479,7 +479,9 @@ public class ChatController {
      */
     private boolean prepareExplicitModel(ChatRequest request) {
         String requested = request.getModel();
-        if (modelRegistry.find(requested).filter(ModelInfo::isEnabled).isPresent()) {
+        if (modelRegistry.find(requested)
+                .filter(model -> model.isEnabled() && Boolean.TRUE.equals(model.getChinaAvailable()))
+                .isPresent()) {
             return true;
         }
         if (autoRouteUnknownModels) {

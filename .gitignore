@@ -49,3 +49,18 @@ vision_data.json
 .env
 ops/docker/.env
 backups/
+ops/docker/certs/*.crt
+ops/docker/certs/*.key
+ops/docker/certs/*.pem
+
+### Python / WorkBuddy rewrite ###
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+workbuddy-relay/.env
+workbuddy-relay/data/
+workbuddy-relay/*.db
+workbuddy-relay/*.db-*

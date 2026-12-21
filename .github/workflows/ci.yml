@@ -53,6 +53,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose configurations
+        run: |
+          docker compose --profile proxy -f ops/docker/docker-compose.yml --env-file ops/docker/.env.example config --quiet
+          docker compose -f ops/monitoring/docker-compose.yml --env-file ops/monitoring/.env.example config --quiet
       - name: Build image without pushing
         run: |
           docker build \

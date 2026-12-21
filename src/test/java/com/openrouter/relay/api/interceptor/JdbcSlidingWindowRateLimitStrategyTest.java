@@ -53,6 +53,27 @@ class JdbcSlidingWindowRateLimitStrategyTest {
     }
 
     @Test
+    void ignoresClientSuppliedForwardedForWhenCountingSharedIpWindow() {
+        JdbcTemplate jdbc = SqliteTestDatabase.jdbc(tempDir, "rate-limit-spoof.db");
+        JdbcLeaseLockManager locks = new JdbcLeaseLockManager(jdbc, "node-a");
+        JdbcSlidingWindowRateLimitStrategy strategy = strategy(jdbc, locks);
+        RelayProperties properties = new RelayProperties();
+        properties.getRateLimit().setIpRpm(1);
+        MockHttpServletRequest first = request("203.0.113.8");
+        MockHttpServletRequest spoofed = request("203.0.113.8");
+        spoofed.addHeader("X-Forwarded-For", "198.51.100.9");
+
+        try {
+            strategy.acquire(first, properties);
+            assertThatThrownBy(() -> strategy.acquire(spoofed, properties))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("出口 IP");
+        } finally {
+            locks.close();
+        }
+    }
+
+    @Test
     void enforcesPerApiKeyWindowAcrossInstances() {
         JdbcTemplate jdbc = SqliteTestDatabase.jdbc(tempDir, "key-rate-limit.db");
         JdbcLeaseLockManager firstLocks = new JdbcLeaseLockManager(jdbc, "node-a");

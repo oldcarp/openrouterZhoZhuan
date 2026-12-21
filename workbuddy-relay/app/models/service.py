@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import delete, func, select
+
+from ..config import Settings
+from ..db import MODELS, Database, utc_now_ms
+from ..errors import ApiError
+from ..provider.openrouter import UpstreamError
+
+BLOCKED_IDS = {
+    "meta/muse-ember-1.1:free",
+    "liquid/lfm-3-1.7b:free",
+    "scaledown/toolcall-fast:free",
+}
+
+DEFAULT_MODELS: list[dict[str, Any]] = [
+    {
+        "id": "z-ai/glm-5.3:free",
+        "name": "GLM 主力文本",
+        "context_length": 1_048_576,
+        "input_cost": 0.0,
+        "output_cost": 0.0,
+        "reasoning": True,
+        "tools": True,
+        "modality": "text",
+        "category": "TEXT_PRIMARY",
+        "description": "1M 上下文，国产可用，支持推理与工具",
+        "input_modalities": ["text"],
+        "supported_parameters": ["reasoning_effort", "tools", "temperature", "max_tokens"],
+        "enabled": True,
+        "priority": "0",
+        "tier": None,
+        "health_score": 100.0,
+        "china_available": True,
+        "updated_at": 0,
+        "rate_limited_until": None,
+        "rate_limit_count": 0,
+    },
+    {
+        "id": "~z-ai/glm-latest:free",
+        "name": "GLM Latest 别名",
+        "context_length": 1_048_576,
+        "input_cost": 0.0,
+        "output_cost": 0.0,
+        "reasoning": True,
+        "tools": True,
+        "modality": "text",
+        "category": "TEXT_PRIMARY",
+        "description": "GLM 最新版本别名，国产可用",
+        "input_modalities": ["text"],
+        "supported_parameters": ["reasoning_effort", "tools", "temperature", "max_tokens"],
+        "enabled": True,
+        "priority": "1",
+        "tier": None,
+        "health_score": 100.0,
+        "china_available": True,
+        "updated_at": 0,
+        "rate_limited_until": None,
+        "rate_limit_count": 0,
+    },
+]
+
+
+def parse_openrouter_model(node: dict[str, Any]) -> dict[str, Any]:
+    model_id = str(node.get("id") or "")
+    architecture = node.get("architecture") or {}
+    pricing = node.get("pricing") or {}
+    modalities = [str(item) for item in (architecture.get("input_modalities") or []) if item]
+    parameters = [str(item) for item in (node.get("supported_parameters") or []) if item]
+    modality = (
+        "vision" if "text" in modalities and any(item != "text" for item in modalities) else "text"
+    )
+    reasoning = "reasoning" in parameters or "reasoning_effort" in parameters
+    tools = "tools" in parameters or "tool_choice" in parameters
+    priority = "0" if "glm" in model_id else "1" if "nemotron" in model_id else "9"
+    try:
+        input_cost = float(pricing.get("prompt") or 0.0)
+    except (TypeError, ValueError):
+        input_cost = 0.0
+    try:
+        output_cost = float(pricing.get("completion") or 0.0)
+    except (TypeError, ValueError):
+        output_cost = 0.0
+    return {
+        "id": model_id,
+        "name": str(node.get("name") or model_id),
+        "context_length": int(node.get("context_length") or 0),
+        "input_cost": input_cost,
+        "output_cost": output_cost,
+        "reasoning": reasoning,
+        "tools": tools,
+        "modality": modality,
+        "category": "VISION_PRIMARY" if modality == "vision" else "TEXT_PRIMARY",
+        "description": "OpenRouter 实时快照",
+        "input_modalities": modalities,
+        "supported_parameters": parameters,
+        "enabled": True,
+        "priority": priority,
+        "tier": None,
+        "health_score": 100.0,
+        "china_available": model_id.startswith("z-ai/") or model_id.startswith("~z-ai/"),
+        "updated_at": utc_now_ms(),
+        "rate_limited_until": None,
+        "rate_limit_count": 0,
+    }
+
+
+class ModelService:
+    def __init__(self, database: Database, settings: Settings) -> None:
+        self.database = database
+        self.settings = settings
+        self.seed_defaults()
+
+    def seed_defaults(self) -> None:
+        with self.database.engine.begin() as conn:
+            count = conn.execute(select(func.count()).select_from(MODELS)).scalar_one()
+            if count:
+                return
+            now = utc_now_ms()
+            for model in DEFAULT_MODELS:
+                self._insert_model(conn, {**model, "updated_at": now})
+
+    def list_enabled(self) -> list[dict[str, Any]]:
+        with self.database.engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(MODELS).where(
+                        MODELS.c.enabled.is_(True),
+                        MODELS.c.china_available.is_(True),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return sorted((self._row_to_model(row) for row in rows), key=self._sort_key)
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self.database.engine.connect() as conn:
+            rows = conn.execute(select(MODELS)).mappings().all()
+        return sorted((self._row_to_model(row) for row in rows), key=self._sort_key)
+
+    def find(self, model_id: str | None) -> dict[str, Any] | None:
+        if not model_id:
+            return None
+        with self.database.engine.connect() as conn:
+            row = conn.execute(select(MODELS).where(MODELS.c.id == model_id)).mappings().first()
+        return self._row_to_model(row) if row else None
+
+    async def refresh(self, provider) -> list[dict[str, Any]]:
+        try:
+            raw_models = await provider.fetch_models()
+        except UpstreamError:
+            raw_models = []
+        parsed = [
+            parse_openrouter_model(item)
+            for item in raw_models
+            if ":free" in str(item.get("id") or "")
+        ]
+        parsed = [
+            model for model in parsed if model["id"] not in BLOCKED_IDS and model["china_available"]
+        ]
+        if not parsed:
+            parsed = [{**model, "updated_at": utc_now_ms()} for model in DEFAULT_MODELS]
+
+        existing = {model["id"]: model for model in self.list_all()}
+        deduped: dict[str, dict[str, Any]] = {}
+        for model in parsed:
+            previous = existing.get(model["id"])
+            if previous:
+                model["priority"] = previous["priority"]
+                model["enabled"] = previous["enabled"]
+                model["health_score"] = previous["health_score"]
+                model["rate_limited_until"] = previous["rate_limited_until"]
+                model["rate_limit_count"] = previous["rate_limit_count"]
+            model["updated_at"] = utc_now_ms()
+            deduped[model["id"]] = model
+
+        with self.database.engine.begin() as conn:
+            conn.execute(delete(MODELS))
+            for model in deduped.values():
+                self._insert_model(conn, model)
+        return sorted(deduped.values(), key=self._sort_key)
+
+    def mark_rate_limited(self, model_id: str, until_ms: int) -> None:
+        with self.database.engine.begin() as conn:
+            row = conn.execute(
+                select(MODELS.c.rate_limit_count).where(MODELS.c.id == model_id)
+            ).first()
+            count = (row[0] if row and row[0] is not None else 0) + 1
+            conn.execute(
+                MODELS.update()
+                .where(MODELS.c.id == model_id)
+                .values(
+                    rate_limited_until=until_ms,
+                    rate_limit_count=count,
+                    updated_at=utc_now_ms(),
+                )
+            )
+
+    def clear_rate_limit(self, model_id: str) -> None:
+        with self.database.engine.begin() as conn:
+            conn.execute(
+                MODELS.update()
+                .where(MODELS.c.id == model_id)
+                .values(rate_limited_until=None, updated_at=utc_now_ms())
+            )
+
+    def update_health(self, model_id: str, health_score: float) -> None:
+        with self.database.engine.begin() as conn:
+            conn.execute(
+                MODELS.update()
+                .where(MODELS.c.id == model_id)
+                .values(health_score=health_score, updated_at=utc_now_ms())
+            )
+
+    def update_enabled(self, model_id: str, enabled: bool) -> dict[str, Any]:
+        with self.database.engine.begin() as conn:
+            result = conn.execute(
+                MODELS.update()
+                .where(MODELS.c.id == model_id)
+                .values(enabled=enabled, updated_at=utc_now_ms())
+            )
+            if result.rowcount == 0:
+                raise ApiError.not_found("模型不存在")
+        return self.find(model_id) or {}
+
+    def update_priority(self, model_id: str, priority: int) -> dict[str, Any]:
+        normalized = max(0, min(99, priority))
+        with self.database.engine.begin() as conn:
+            result = conn.execute(
+                MODELS.update()
+                .where(MODELS.c.id == model_id)
+                .values(priority=str(normalized), updated_at=utc_now_ms())
+            )
+            if result.rowcount == 0:
+                raise ApiError.not_found("模型不存在")
+        return self.find(model_id) or {}
+
+    @staticmethod
+    def to_api(model: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": model["id"],
+            "name": model["name"],
+            "contextLength": model["context_length"],
+            "inputCost": model["input_cost"],
+            "outputCost": model["output_cost"],
+            "reasoning": model["reasoning"],
+            "tools": model["tools"],
+            "modality": model["modality"],
+            "category": model["category"],
+            "description": model["description"],
+            "inputModalities": model["input_modalities"],
+            "supportedParameters": model["supported_parameters"],
+            "enabled": model["enabled"],
+            "priority": model["priority"],
+            "tier": model["tier"],
+            "healthScore": model["health_score"],
+            "chinaAvailable": model["china_available"],
+            "updatedAt": model["updated_at"],
+            "rateLimitedUntil": model["rate_limited_until"],
+            "rateLimitCount": model["rate_limit_count"],
+        }
+
+    def _insert_model(self, conn, model: dict[str, Any]) -> None:
+        conn.execute(
+            MODELS.insert().values(
+                id=model["id"],
+                name=model["name"],
+                context_length=model.get("context_length"),
+                input_cost=float(model.get("input_cost") or 0.0),
+                output_cost=float(model.get("output_cost") or 0.0),
+                reasoning=bool(model.get("reasoning")),
+                tools=bool(model.get("tools")),
+                modality=model.get("modality") or "text",
+                category=model.get("category"),
+                description=model.get("description"),
+                input_modalities=",".join(model.get("input_modalities") or []),
+                supported_parameters=",".join(model.get("supported_parameters") or []),
+                enabled=bool(model.get("enabled", True)),
+                priority=str(model.get("priority") or "9"),
+                tier=model.get("tier"),
+                health_score=float(model.get("health_score") or 100.0),
+                china_available=bool(model.get("china_available")),
+                updated_at=int(model.get("updated_at") or utc_now_ms()),
+                rate_limited_until=model.get("rate_limited_until"),
+                rate_limit_count=int(model.get("rate_limit_count") or 0),
+            )
+        )
+
+    @staticmethod
+    def _row_to_model(row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "context_length": row["context_length"],
+            "input_cost": row["input_cost"],
+            "output_cost": row["output_cost"],
+            "reasoning": bool(row["reasoning"]),
+            "tools": bool(row["tools"]),
+            "modality": row["modality"],
+            "category": row["category"],
+            "description": row["description"],
+            "input_modalities": ModelService._split_csv(row["input_modalities"]),
+            "supported_parameters": ModelService._split_csv(row["supported_parameters"]),
+            "enabled": bool(row["enabled"]),
+            "priority": row["priority"],
+            "tier": row["tier"],
+            "health_score": row["health_score"],
+            "china_available": bool(row["china_available"]),
+            "updated_at": row["updated_at"],
+            "rate_limited_until": row["rate_limited_until"],
+            "rate_limit_count": row["rate_limit_count"] or 0,
+        }
+
+    @staticmethod
+    def _split_csv(value: str | None) -> list[str]:
+        return [item for item in value.split(",") if item] if value else []
+
+    @staticmethod
+    def _sort_key(model: dict[str, Any]) -> tuple[int, float, float]:
+        try:
+            priority = int(model.get("priority") or 99)
+        except (TypeError, ValueError):
+            priority = 99
+        health = float(model.get("health_score") or 0.0)
+        cost = float(model.get("input_cost") or 0.0) + float(model.get("output_cost") or 0.0)
+        return (priority, -health, cost)

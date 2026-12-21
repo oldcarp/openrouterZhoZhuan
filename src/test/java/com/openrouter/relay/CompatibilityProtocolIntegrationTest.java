@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "relay.governance.enabled=false",
                 "relay.governance.snapshot.enabled=false",
                 "relay.rate-limit.ip-rpm=1000",
+                "relay.compat.anonymous-loopback=true",
                 "relay.compat.local-token=ork_integration_local_token_123456"
         })
 class CompatibilityProtocolIntegrationTest {

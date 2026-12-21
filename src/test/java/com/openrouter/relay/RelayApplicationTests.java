@@ -112,7 +112,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(classes = RelayApplication.class, properties = {
     "spring.datasource.url=jdbc:sqlite:target/test-relay.db",
-    "spring.jpa.hibernate.ddl-auto=create-drop"
+    "spring.jpa.hibernate.ddl-auto=create-drop",
+    "relay.governance.archive.local-directory=target/test-governance-snapshots"
 })
 class RelayApplicationTests {
 
@@ -241,7 +242,8 @@ class RelayApplicationTests {
         assertThat(modelRepository.count()).isGreaterThanOrEqualTo(6);
         List<ModelInfo> models = modelRegistry.listEnabled();
         assertThat(models).extracting(ModelInfo::getId)
-                .contains("z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free");
+                .contains("z-ai/glm-5.3:free", "~z-ai/glm-latest:free");
+        assertThat(models).allMatch(model -> Boolean.TRUE.equals(model.getChinaAvailable()));
     }
 
     @Test
@@ -686,7 +688,10 @@ class RelayApplicationTests {
         GovernanceReportSnapshotEntity snapshot = governanceSnapshotService.create("MANUAL");
 
         assertThat(snapshot.getDatasetCount()).isEqualTo(10);
-        assertThat(snapshot.getArchiveStatus()).isEqualTo("DISABLED");
+        assertThat(snapshot.getArchiveStatus()).isEqualTo("ARCHIVED");
+        assertThat(snapshot.getArchiveTarget()).isEqualTo("LOCAL");
+        assertThat(snapshot.getArchiveLocation()).isNotBlank();
+        assertThat(Path.of(snapshot.getArchiveLocation())).exists();
         assertThat(snapshot.getPayloadHash()).hasSize(64);
         assertThat(snapshot.getPayloadSizeBytes()).isGreaterThan(0);
         assertThat(snapshot.getPayloadJson())

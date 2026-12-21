@@ -34,6 +34,10 @@ jobs:
             echo "Invalid semver tag: $REF_NAME" >&2
             exit 1
           fi
+          if [[ "${version^^}" == *-SNAPSHOT ]]; then
+            echo "SNAPSHOT tags cannot be released: $REF_NAME" >&2
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building version $version"
       - uses: actions/setup-java@v4

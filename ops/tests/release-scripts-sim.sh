@@ -104,4 +104,11 @@ set -e
 [[ "$code" == "2" ]]
 grep -q "requires --yes" "$work/confirm.err"
 
+if RELAY_IMAGE="registry.example/relay:1.0.0-SNAPSHOT" EXPECTED_VERSION="1.0.0-SNAPSHOT" \
+    bash "$REPO_ROOT/ops/scripts/deploy-release.sh" >"$work/snapshot.out" 2>"$work/snapshot.err"; then
+  echo "Expected SNAPSHOT deployment rejection" >&2
+  exit 1
+fi
+grep -q "refusing to deploy SNAPSHOT version" "$work/snapshot.err"
+
 echo "RELEASE_SCRIPT_SIM_OK"

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-ARG VERSION=1.0.0-SNAPSHOT
+ARG VERSION=1.0.0
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 ARG SOURCE_URL=https://github.com/oldcarp/openrouterZhoZhuan

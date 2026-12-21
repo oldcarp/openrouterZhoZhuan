@@ -4,7 +4,7 @@
 
 1. **上游免费额度**：OpenRouter 免费模型受出口 IP、模型和每日额度限制。增加 Relay 实例不会增加上游额度。
 2. **共享并发槽位**：`relay.upstream-concurrency.max-requests` 是全实例共享总并发，默认 4。
-3. **入口 IP 限流**：`relay.rate-limit.ip-rpm` 是全实例共享一分钟窗口，默认 5 RPM/出口 IP。
+3. **入口 IP 限流**：`relay.rate-limit.ip-rpm` 是全实例共享一分钟窗口，默认 20 RPM/出口 IP；多用户共出口 IP 时按容量规划和监控拒绝率调整，`0` 表示关闭。
 4. **单 Key RPM**：`ApiKey.rateLimitRpm` 是单 Key 独立一分钟窗口，0 表示关闭。
 5. **数据库连接**：每个 Relay 实例拥有独立 Hikari 连接池，默认最大 10。
 

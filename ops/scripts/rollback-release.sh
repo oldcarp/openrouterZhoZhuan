@@ -71,6 +71,7 @@ if [[ -z "${EXPECTED_VERSION:-}" && "$target_source" == "previous" ]]; then
   fi
 fi
 target_version="${EXPECTED_VERSION:-$(derive_image_version "$target_image")}"
+validate_release_version "$target_version"
 if [[ -z "${EXPECTED_VERSION:-}" && "$target_version" != "unknown" ]]; then
   EXPECTED_VERSION="$target_version"
 fi

@@ -1,0 +1,533 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+
+from .auth import Identity
+from .config import Settings
+from .db import MODEL_SWITCHES, Database, utc_now_ms
+from .errors import ApiError
+from .metrics import RelayMetrics
+from .models.service import ModelService
+from .provider.openrouter import OpenRouterClient, UpstreamError, UpstreamStream
+from .quota import QuotaService
+from .sessions import SessionService, SessionTurn
+
+logger = logging.getLogger(__name__)
+MAX_ATTEMPTS = 5
+INTERNAL_FIELDS = {"session_id", "sessionId", "modality", "priority", "weight", "metadata"}
+MESSAGE_ALLOWED_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id", "function_call"}
+
+
+@dataclass
+class PreparedRequest:
+    payload: dict[str, Any]
+    outbound_payload: dict[str, Any]
+    turn: SessionTurn
+    candidates: list[dict[str, Any]]
+    modality: str
+    estimated_tokens: int
+
+
+@dataclass
+class StreamResult:
+    prepared: PreparedRequest
+    identity: Identity
+    model: dict[str, Any]
+    attempts: list[dict[str, Any]]
+    stream: UpstreamStream
+    line_iter: Any
+    first_data: str
+
+
+class RelayService:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        models: ModelService,
+        quota: QuotaService,
+        sessions: SessionService,
+        metrics: RelayMetrics,
+        provider: OpenRouterClient | Any,
+    ) -> None:
+        self.database = database
+        self.settings = settings
+        self.models = models
+        self.quota = quota
+        self.sessions = sessions
+        self.metrics = metrics
+        self.provider = provider
+
+    async def chat_non_stream(self, payload: dict[str, Any], identity: Identity) -> dict[str, Any]:
+        try:
+            prepared = self._prepare(payload, identity)
+            last_error: UpstreamError | None = None
+            attempts: list[dict[str, Any]] = []
+            for model in prepared.candidates[:MAX_ATTEMPTS]:
+                attempts.append(model)
+                rate_limit_retries = 0
+                while True:
+                    self.metrics.upstream_queue_active.inc()
+                    try:
+                        response = await self.provider.chat(model["id"], prepared.outbound_payload)
+                        self.metrics.upstream_attempts.labels(
+                            model=model["id"], result="true"
+                        ).inc()
+                        self.models.clear_rate_limit(model["id"])
+                        if len(attempts) > 1 and last_error is not None:
+                            self._record_switch(attempts[0], model, prepared, identity, last_error)
+                        result = self._complete_non_stream(
+                            response,
+                            model,
+                            prepared,
+                            identity,
+                            switched=len(attempts) > 1,
+                        )
+                        self.metrics.chat_requests.labels(result="true").inc()
+                        return result
+                    except UpstreamError as exc:
+                        self.metrics.upstream_attempts.labels(
+                            model=model["id"], result="false"
+                        ).inc()
+                        if exc.status_code == 429 and rate_limit_retries == 0:
+                            rate_limit_retries += 1
+                            actual_backoff = max(
+                                exc.retry_after_ms, self.settings.relay_429_backoff_ms
+                            )
+                            self.models.mark_rate_limited(
+                                model["id"], utc_now_ms() + actual_backoff
+                            )
+                            if actual_backoff > 0:
+                                await asyncio.sleep(actual_backoff / 1000)
+                            continue
+                        if exc.status_code == 429:
+                            self.models.mark_rate_limited(
+                                model["id"], utc_now_ms() + max(exc.retry_after_ms, 30_000)
+                            )
+                            last_error = exc
+                            break
+                        if exc.status_code in (400, 401) or (
+                            exc.status_code == 403 and exc.code != "region_blocked"
+                        ):
+                            raise exc.to_api_error() from exc
+                        self.models.update_health(model["id"], 0.0)
+                        last_error = exc
+                        break
+                    finally:
+                        self.metrics.upstream_queue_active.dec()
+            raise ApiError.unavailable("全部候选免费模型均不可用")
+        except ApiError:
+            self.metrics.chat_requests.labels(result="false").inc()
+            raise
+
+    async def start_stream(self, payload: dict[str, Any], identity: Identity) -> StreamResult:
+        try:
+            prepared = self._prepare(payload, identity)
+            last_error: UpstreamError | None = None
+            attempts: list[dict[str, Any]] = []
+            for model in prepared.candidates[:MAX_ATTEMPTS]:
+                attempts.append(model)
+                rate_limit_retries = 0
+                while True:
+                    stream: UpstreamStream | None = None
+                    try:
+                        stream = await self.provider.start_stream(
+                            model["id"], prepared.outbound_payload
+                        )
+                        line_iter = stream.aiter_lines()
+                        first_data = await self._read_data_line(line_iter)
+                        if first_data is None or first_data == "[DONE]":
+                            await stream.aclose()
+                            raise UpstreamError(502, "upstream_error", "上游未返回有效流式数据")
+                        self.metrics.upstream_attempts.labels(
+                            model=model["id"], result="true"
+                        ).inc()
+                        self.metrics.upstream_queue_active.inc()
+                        self.models.clear_rate_limit(model["id"])
+                        if len(attempts) > 1 and last_error is not None:
+                            self._record_switch(attempts[0], model, prepared, identity, last_error)
+                        return StreamResult(
+                            prepared=prepared,
+                            identity=identity,
+                            model=model,
+                            attempts=list(attempts),
+                            stream=stream,
+                            line_iter=line_iter,
+                            first_data=first_data,
+                        )
+                    except UpstreamError as exc:
+                        if stream is not None:
+                            await stream.aclose()
+                        self.metrics.upstream_attempts.labels(
+                            model=model["id"], result="false"
+                        ).inc()
+                        if exc.status_code == 429 and rate_limit_retries == 0:
+                            rate_limit_retries += 1
+                            actual_backoff = max(
+                                exc.retry_after_ms, self.settings.relay_429_backoff_ms
+                            )
+                            self.models.mark_rate_limited(
+                                model["id"], utc_now_ms() + actual_backoff
+                            )
+                            if actual_backoff > 0:
+                                await asyncio.sleep(actual_backoff / 1000)
+                            continue
+                        if exc.status_code == 429:
+                            self.models.mark_rate_limited(
+                                model["id"], utc_now_ms() + max(exc.retry_after_ms, 30_000)
+                            )
+                            last_error = exc
+                            break
+                        if exc.status_code in (400, 401) or (
+                            exc.status_code == 403 and exc.code != "region_blocked"
+                        ):
+                            raise exc.to_api_error() from exc
+                        self.models.update_health(model["id"], 0.0)
+                        last_error = exc
+                        break
+            raise ApiError.unavailable("全部候选免费模型均不可用")
+        except ApiError:
+            self.metrics.chat_requests.labels(result="false").inc()
+            raise
+
+    async def stream_events(self, result: StreamResult, identity: Identity) -> Any:
+        prepared = result.prepared
+        switched = len(result.attempts) > 1
+        upstream_model = result.model["id"]
+        content_parts: list[str] = []
+        total_tokens: int | None = None
+        quota_used: int | None = None
+        quota_limit: int | None = None
+        completed = False
+
+        def x_relay() -> dict[str, Any]:
+            value: dict[str, Any] = {
+                "session_id": prepared.turn.session_id,
+                "model_pool": prepared.modality,
+                "model_used": result.model["id"],
+                "upstream_model": upstream_model,
+                "switched": switched,
+                "translated": False,
+            }
+            if quota_used is not None:
+                value["quota_used"] = quota_used
+            if quota_limit is not None:
+                value["quota_limit"] = quota_limit
+            return value
+
+        try:
+            pending = result.first_data
+            while pending is not None:
+                if pending == "[DONE]":
+                    yield "data: [DONE]\n\n"
+                    pending = await self._read_data_line(result.line_iter)
+                    if pending is None:
+                        break
+                    continue
+                try:
+                    node = json.loads(pending)
+                except json.JSONDecodeError:
+                    yield f"data: {pending}\n\n"
+                    pending = await self._read_data_line(result.line_iter)
+                    continue
+                if isinstance(node, dict):
+                    if isinstance(node.get("model"), str) and node["model"]:
+                        upstream_model = node["model"]
+                    self._capture_stream_content(node, content_parts)
+                    usage = node.get("usage")
+                    if isinstance(usage, dict):
+                        total_tokens = self._usage_total_tokens(
+                            usage, prepared, "".join(content_parts)
+                        )
+                        quota_used, quota_limit = self.quota.record(
+                            identity.api_key_id, result.model["id"], total_tokens
+                        )
+                    node["x_relay"] = x_relay()
+                    yield (
+                        "data: "
+                        + json.dumps(node, ensure_ascii=False, separators=(",", ":"))
+                        + "\n\n"
+                    )
+                else:
+                    yield f"data: {pending}\n\n"
+                pending = await self._read_data_line(result.line_iter)
+
+            content = "".join(content_parts)
+            if total_tokens is None:
+                total_tokens = self._fallback_tokens(prepared, content)
+                quota_used, quota_limit = self.quota.record(
+                    identity.api_key_id, result.model["id"], total_tokens
+                )
+            self.sessions.complete(
+                prepared.turn,
+                user_id=identity.user_id,
+                api_key_id=identity.api_key_id,
+                model_id=result.model["id"],
+                upstream_model=upstream_model,
+                content=content,
+            )
+            completed = True
+            self.metrics.chat_requests.labels(result="true").inc()
+        except asyncio.CancelledError:
+            self.metrics.chat_requests.labels(result="false").inc()
+            raise
+        except Exception:
+            logger.exception("streaming response failed after first chunk")
+            self.metrics.chat_requests.labels(result="false").inc()
+            if not completed:
+                try:
+                    yield "data: [DONE]\n\n"
+                except Exception:
+                    pass
+        finally:
+            await result.stream.aclose()
+            self.metrics.upstream_queue_active.dec()
+
+    def _prepare(self, payload: dict[str, Any], identity: Identity) -> PreparedRequest:
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ApiError.bad_request("messages 不能为空")
+        requested_session = payload.get("session_id") or payload.get("sessionId")
+        turn = self.sessions.prepare(
+            requested_session,
+            [message for message in messages if isinstance(message, dict)],
+            identity.user_id,
+            identity.api_key_id,
+        )
+        outbound_messages = [self._clean_message(message) for message in turn.effective_messages]
+        modality, candidates = self._resolve_candidates(payload, turn.effective_messages)
+        estimated = self.quota.estimate_tokens(outbound_messages)
+        self.quota.require_quota(identity.api_key_id, estimated)
+        outbound_payload = {
+            key: value for key, value in payload.items() if key not in INTERNAL_FIELDS
+        }
+        outbound_payload["messages"] = outbound_messages
+        return PreparedRequest(
+            payload=payload,
+            outbound_payload=outbound_payload,
+            turn=turn,
+            candidates=candidates,
+            modality=modality,
+            estimated_tokens=estimated,
+        )
+
+    def _resolve_candidates(
+        self,
+        payload: dict[str, Any],
+        messages: list[dict[str, Any]],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        requested = payload.get("model")
+        if isinstance(requested, str) and requested.strip() and requested.strip().lower() != "auto":
+            explicit = self.models.find(requested.strip())
+            if explicit and explicit["enabled"] and explicit["china_available"]:
+                return explicit["modality"], [explicit]
+            if not self.settings.relay_compat_auto_route_unknown_models:
+                raise ApiError.not_found("指定模型不存在或未启用")
+        modality = self._detect_modality(payload, messages)
+        needs_tools = bool(payload.get("tools"))
+        metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        needs_reasoning = bool(metadata.get("reasoning"))
+        now = utc_now_ms()
+        candidates = [
+            model
+            for model in self.models.list_enabled()
+            if model["modality"] == modality
+            and (not needs_tools or model["tools"])
+            and (not needs_reasoning or model["reasoning"])
+            and (model["rate_limited_until"] is None or model["rate_limited_until"] <= now)
+        ]
+        if not candidates:
+            raise ApiError.unavailable("暂无符合请求能力的可用免费模型")
+        return modality, candidates
+
+    @staticmethod
+    def _detect_modality(payload: dict[str, Any], messages: list[dict[str, Any]]) -> str:
+        requested = str(payload.get("modality") or "").lower()
+        if requested in ("text", "vision"):
+            return requested
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") in (
+                        "image_url",
+                        "image",
+                        "input_image",
+                    ):
+                        return "vision"
+        return "text"
+
+    @staticmethod
+    def _clean_message(message: dict[str, Any]) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in message.items()
+            if key in MESSAGE_ALLOWED_FIELDS and value is not None
+        }
+
+    def _complete_non_stream(
+        self,
+        response: dict[str, Any],
+        model: dict[str, Any],
+        prepared: PreparedRequest,
+        identity: Identity,
+        switched: bool = False,
+    ) -> dict[str, Any]:
+        upstream_model = str(response.get("model") or model["id"])
+        content = self._extract_content(response)
+        usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+        total_tokens = self._usage_total_tokens(usage, prepared, content)
+        quota_used, quota_limit = self.quota.record(identity.api_key_id, model["id"], total_tokens)
+        response["model"] = model["id"]
+        response["x_relay"] = {
+            "session_id": prepared.turn.session_id,
+            "model_pool": prepared.modality,
+            "model_used": model["id"],
+            "upstream_model": upstream_model,
+            "switched": switched,
+            "translated": False,
+            "quota_used": quota_used,
+            "quota_limit": quota_limit,
+        }
+        self.sessions.complete(
+            prepared.turn,
+            user_id=identity.user_id,
+            api_key_id=identity.api_key_id,
+            model_id=model["id"],
+            upstream_model=upstream_model,
+            content=content,
+        )
+        return response
+
+    def _record_switch(
+        self,
+        from_model: dict[str, Any],
+        to_model: dict[str, Any],
+        prepared: PreparedRequest,
+        identity: Identity,
+        error: UpstreamError,
+    ) -> None:
+        reason = {
+            "rate_limited": "rate_limited",
+            "region_blocked": "region_blocked",
+            "timeout": "timeout",
+        }.get(error.code, "upstream_error")
+        with self.database.engine.begin() as conn:
+            conn.execute(
+                MODEL_SWITCHES.insert().values(
+                    switch_time=utc_now_ms(),
+                    session_id=prepared.turn.session_id,
+                    from_model=from_model["id"],
+                    to_model=to_model["id"],
+                    reason=reason,
+                    status="success",
+                    user_id=identity.user_id,
+                    api_key_id=identity.api_key_id,
+                    upstream_status=error.status_code,
+                    error_type=error.code,
+                    error_message=error.message[:512],
+                    backoff_millis=error.retry_after_ms,
+                    retry_count=1,
+                )
+            )
+        self.metrics.model_switches.labels(
+            from_model=from_model["id"], to_model=to_model["id"]
+        ).inc()
+
+    def list_switches(self, identity: Identity) -> list[dict[str, Any]]:
+        query = select(MODEL_SWITCHES)
+        if identity.role.upper() != "ADMIN":
+            query = query.where(MODEL_SWITCHES.c.user_id == identity.user_id)
+        query = query.order_by(MODEL_SWITCHES.c.switch_time.desc()).limit(1000)
+        with self.database.engine.connect() as conn:
+            rows = conn.execute(query).mappings().all()
+        return [
+            {
+                "id": row["id"],
+                "time": row["switch_time"],
+                "sessionId": row["session_id"],
+                "fromModel": row["from_model"],
+                "toModel": row["to_model"],
+                "reason": row["reason"],
+                "status": row["status"],
+                "userId": row["user_id"],
+                "apiKeyId": row["api_key_id"],
+                "upstreamStatus": row["upstream_status"],
+                "errorType": row["error_type"],
+                "errorMessage": row["error_message"],
+                "backoffMillis": row["backoff_millis"],
+                "retryCount": row["retry_count"],
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    async def _read_data_line(line_iter: Any) -> str | None:
+        while True:
+            try:
+                line = await anext(line_iter)
+            except StopAsyncIteration:
+                return None
+            if not line:
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                return line[5:].strip()
+
+    @staticmethod
+    def _capture_stream_content(node: dict[str, Any], target: list[str]) -> None:
+        choices = node.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return
+        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+        if not isinstance(delta, dict):
+            return
+        for field in ("content", "reasoning_content", "reasoning"):
+            value = delta.get(field)
+            if isinstance(value, str) and value and sum(len(item) for item in target) < 200_000:
+                target.append(value)
+
+    @staticmethod
+    def _extract_content(response: dict[str, Any]) -> str:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return ""
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if not isinstance(message, dict):
+            return ""
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+        return ""
+
+    def _usage_total_tokens(
+        self,
+        usage: dict[str, Any],
+        prepared: PreparedRequest,
+        content: str,
+    ) -> int:
+        total = usage.get("total_tokens")
+        if isinstance(total, (int, float)) and total > 0:
+            return int(total)
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        if isinstance(prompt, (int, float)) or isinstance(completion, (int, float)):
+            return int(prompt or 0) + int(completion or 0)
+        return self._fallback_tokens(prepared, content)
+
+    def _fallback_tokens(self, prepared: PreparedRequest, content: str) -> int:
+        assistant = [{"role": "assistant", "content": content or ""}]
+        return prepared.estimated_tokens + self.quota.estimate_tokens(assistant)

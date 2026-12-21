@@ -124,7 +124,7 @@ relay.governance.archive.timeout-millis=10000
 - 成功后状态为 `ARCHIVED/S3`，位置为 `s3://bucket/key`。
 - 凭据缺失、认证失败、网络错误或非 2xx 响应时状态为 `FAILED`，错误最多保存 512 字符；凭据不写入快照、审计或日志。
 
-归档默认 `mode=none`，此时快照仍完整落库，状态为 `DISABLED/NONE`。生产启用前应确认目标桶权限、生命周期和网络连通性。
+归档默认 `mode=local`，快照写入持久化数据目录 `data/governance-snapshots`；`mode=none` 仅供显式关闭归档的开发环境使用。生产使用本地卷时须至少手动执行一次 `verify` 与 `restore-verify`；切换 S3 前还须确认桶权限、生命周期和网络连通性。
 
 ## 6. 归档对象校验与生命周期
 
@@ -171,7 +171,7 @@ relay.governance.snapshot.window-days=14
 relay.governance.snapshot.horizon-days=7
 relay.governance.snapshot.hourly-days=7
 relay.governance.snapshot.hourly-horizon-hours=24
-relay.governance.archive.mode=none
+relay.governance.archive.mode=local
 relay.governance.archive.local-directory=data/governance-snapshots
 relay.governance.archive.s3-endpoint=
 relay.governance.archive.s3-region=us-east-1
@@ -199,6 +199,6 @@ relay.governance.archive.restore-verification-enabled=true
 - 生命周期策略接口只生成预览，不调用 S3 PutBucketLifecycleConfiguration；需要由 IaC/云控制台按同一 prefix 和 retention days 应用并审计。
 - 归档失败不会回滚已创建的快照；可修复目标后调用 `archive` 重试，或下载 JSON 人工归档。
 - S3 归档为单次 PUT，不支持分片上传；超大快照或慢网络需调高 `timeout-millis`。
-- 归档默认关闭（`mode=none`）；启用 S3 时必须通过 Secret Manager/环境变量提供凭据，不写入配置文件或镜像。
+- 归档默认写入本地持久化目录；生产 PostgreSQL profile 禁止 `mode=none`。启用 S3 时必须通过 Secret Manager/环境变量提供凭据，不写入配置文件或镜像。
 - 手动快照与定时任务使用独立唯一 ID，不抢同一租约；定时任务只在多实例间互斥。
 - 快照差异反映两次生成时的聚合值和窗口配置，不用作严格时间序列回归或审计凭证。

@@ -306,7 +306,7 @@
 
 ### 3.18 发布自动化与备份演练
 
-- Maven 使用 CI-friendly `revision`（默认 `1.0.0-SNAPSHOT`），标签发布注入 `-Drevision=X.Y.Z`；Spring Boot 生成 `META-INF/build-info.properties`，`/actuator/info` 返回 `build.artifact`、`build.version`、`build.time`。
+- Maven 使用 CI-friendly `revision`（当前基线 `1.0.0`），标签发布注入 `-Drevision=X.Y.Z`；Spring Boot 生成 `META-INF/build-info.properties`，`/actuator/info` 返回 `build.artifact`、`build.version`、`build.time`。
 - Dockerfile 将 `VERSION`、`VCS_REF`、`BUILD_DATE`、`SOURCE_URL` 写入 OCI 标签，并将 `VERSION` 传入 Maven 构建阶段；Compose 支持 `RELAY_IMAGE` 覆盖完整镜像引用。
 - 提交 `.mvn/wrapper/maven-wrapper.jar` 并修复 `mvnw`/`mvnw.cmd` 路径；Windows 优先 IntelliJ JDK 21，Linux/CI 使用 `JAVA_HOME` 或 PATH。
 - `.github/workflows/ci.yml`：
@@ -764,7 +764,7 @@ $env:RELAY_DATABASE_PASSWORD="your-password"
 ```properties
 relay.upstream.base-url=https://openrouter.ai/api/v1
 relay.upstream.api-key=${OPENROUTER_API_KEY:}
-relay.rate-limit.ip-rpm=5
+relay.rate-limit.ip-rpm=${RELAY_RATE_LIMIT_IP_RPM:20}
 relay.upstream-concurrency.max-requests=4
 relay.stream.timeout-millis=300000
 relay.session.max-messages=40
@@ -816,7 +816,7 @@ relay.governance.snapshot.window-days=14
 relay.governance.snapshot.horizon-days=7
 relay.governance.snapshot.hourly-days=7
 relay.governance.snapshot.hourly-horizon-hours=24
-relay.governance.archive.mode=none
+relay.governance.archive.mode=${RELAY_GOVERNANCE_ARCHIVE_MODE:local}
 relay.governance.archive.local-directory=data/governance-snapshots
 relay.governance.archive.s3-endpoint=
 relay.governance.archive.s3-region=us-east-1

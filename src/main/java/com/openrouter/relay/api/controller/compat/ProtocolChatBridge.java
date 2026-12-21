@@ -44,7 +44,9 @@ public class ProtocolChatBridge {
         if (normalized.startsWith("models/")) {
             normalized = normalized.substring("models/".length());
         }
-        if (modelRegistry.find(normalized).filter(model -> model.isEnabled()).isPresent()) {
+        if (modelRegistry.find(normalized)
+                .filter(model -> model.isEnabled() && Boolean.TRUE.equals(model.getChinaAvailable()))
+                .isPresent()) {
             return normalized;
         }
         return properties.getCompat().isAutoRouteUnknownModels() ? "auto" : normalized;

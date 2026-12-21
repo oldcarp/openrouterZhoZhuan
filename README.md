@@ -7,7 +7,7 @@
 - 统一入口：`POST /v1/chat/completions`
 - 多协议开放入口：同时兼容 OpenAI Chat/Responses/Legacy Completions、Anthropic Messages、Google Gemini v1beta、Ollama `/api/chat|generate|tags` 与 Azure OpenAI 兼容别名，覆盖主流聊天/编码客户端
 - 首次运行向导：交互式询问 OpenRouter Key、端口、管理员和本地数据目录，配置保存在 `~/.openrouter-relay/config.properties`，后续启动自动读取；本地 SQLite、模型快照和归档数据默认落在用户目录 `data/`
-- 流式输出：支持 `stream=true` 的 OpenAI 兼容 SSE 增量透传，首个增量前失败自动切换，增量附带 `x_relay`，结束时记录配额与会话内容
+- 流式输出：OpenAI Chat 支持 `stream=true` 原生 SSE 增量透传与 `[DONE]`，首个增量前失败自动切换；Responses/Anthropic/Gemini/Legacy/Ollama 兼容流式为完整响应后合成，不等同于逐 token 透传
 - 用户认证与 API Key 鉴权：`POST /v1/auth/register`、`POST /v1/auth/login`；Key 支持分页列表、创建时设置过期与单 Key RPM、用户自助吊销，以及认证阶段过期/停用校验
 - 管理员 Key 运维：`GET /v1/admin/keys`、详情、吊销/启用、过期时间调整、单 Key 限流调整
 - 管理员模型与额度治理：模型禁用/启用、优先级调整/手动降级、手动冷却/清除；查看 API Key 当日额度明细、调整日额度/请求窗口并可重置当日用量
@@ -79,7 +79,7 @@ java -jar openrouter-relay-*.jar --setup
 | OpenAI Chat/Responses/Legacy | `http://localhost:8080/v1` | Bearer / x-api-key / query key |
 | Anthropic Messages | `http://localhost:8080/v1/messages` | `x-api-key` / Bearer |
 | Gemini v1beta | `http://localhost:8080/v1beta` | `x-goog-api-key` / `?key=` / Bearer |
-| Ollama | `http://localhost:8080/api` | 本机回环免密钥，远端需 Key |
+| Ollama | `http://localhost:8080/api` | 向导配置可启用本机回环免密钥；服务默认及生产环境需 Key |
 | Azure OpenAI 别名 | `http://localhost:8080/openai/deployments/{deployment}` | `api-key` / Bearer |
 
 未知模型名默认回退自动路由，因此在 Chatbox、Cherry Studio、Cursor、Cline、Continue、Claude Code、Gemini 风格客户端或 Ollama 客户端中填写 `gpt-*`、`claude-*` 等展示名也可工作。详细配置与兼容边界见 [主流客户端连接与首次运行向导](ops/operations/client-compatibility.md)。
@@ -184,7 +184,10 @@ java -jar openrouter-relay-*.jar --setup
 
 ## 部署与运维
 
-- Docker/Compose：`ops/docker/Dockerfile`、`docker-compose.yml`、`.env.example`。
+- 平台要求：本项目需要 JVM 或容器运行时；WorkBuddy 云应用仅支持 Node.js/Python/Go/静态站点，不能直接发布 Spring Boot 项目。推荐使用云主机 + Docker Compose 或容器 PaaS。
+- WorkBuddy 重写：已确定改用 Python + FastAPI 独立实现，执行方案见 [WORKBUDDY_REWRITE_PLAN.md](WORKBUDDY_REWRITE_PLAN.md)；首个 Python 核心切片见 [workbuddy-relay/README.md](workbuddy-relay/README.md)。
+- Docker/Compose：`ops/docker/Dockerfile`、`docker-compose.yml`、`nginx.conf`、`.env.example`；生产默认使用版本 `1.0.0`、归档模式 `local`、IP 限流 `20 RPM`、匿名回环关闭。
+- TLS/管理面隔离：设置证书后执行 `docker compose --profile proxy up -d --build`，公网仅开放 `/v1/**`（排除 `/v1/admin/**`）、`/healthz`、`/actuator/prometheus`；管理端口只绑定 `127.0.0.1`。
 - 运维入口：`ops/operations/README.md`。
 - 部署与滚动升级：`ops/operations/deployment.md`。
 - 容量规划：`ops/operations/capacity-planning.md`。
@@ -196,9 +199,12 @@ Compose 快速启动：
 ```powershell
 cd ops/docker
 Copy-Item .env.example .env
-# 编辑 .env 中的 OPENROUTER_API_KEY 和数据库密码
+# 编辑 .env：真实 OPENROUTER_API_KEY、RELAY_ADMIN_USERNAME、强 POSTGRES_PASSWORD
 docker compose up -d --build
-Invoke-RestMethod http://localhost:8080/healthz
+Invoke-RestMethod http://127.0.0.1:8080/healthz
+
+# 公网 TLS 入口：先把证书放入 ops/docker/certs，再执行
+docker compose --profile proxy up -d --build
 ```
 ## 监控告警与多实例看板
 
@@ -206,6 +212,7 @@ Invoke-RestMethod http://localhost:8080/healthz
 - 告警规则：`ops/monitoring/alerts.yml`，覆盖队列拒绝率、入口 429 率、上游 429 冷却率、模型切换率、上游错误率、队列饱和、实例不可抓取和应用内告警激活。
 - Grafana Dashboard：`ops/monitoring/grafana-dashboard.json`，共 12 个面板，按实例、模型和切换原因聚合多实例指标。
 - 应用内告警通过 `relay.alert.rate{alert}`、`relay.alert.active{alert}` 输出；默认使用 5 分钟滚动窗口、60 秒评估周期和最少 5 个样本。
+- Docker Compose 监控栈：`ops/monitoring/docker-compose.yml` 可启动 Prometheus、Alertmanager、Grafana，并自动配置数据源与 Dashboard；`ALERT_WEBHOOK_URL` 必须替换为真实接收地址。
 - 详细部署步骤与阈值配置参见 `ops/monitoring/README.md`。
 ## 运行
 
@@ -247,7 +254,7 @@ $env:RELAY_DATABASE_PASSWORD="your-password"
 .\mvnw.cmd clean test
 ```
 
-当前自动化测试 **353 项，0 失败，0 错误**，覆盖跨实例租约互斥与续期、会话串行、上游共享并发、共享 IP/Key 限流、任务单实例执行、并发额度原子记账、策略继承/失效、管理员鉴权、可插拔调度评分、规则权重/灰度/解释、细粒度真实流量画像与日级容量预测、小时级序列/时间段画像/峰值/延迟分位/token 成本预测与校准区间、十类长周期数据治理、治理趋势对比/保留建议与 CSV/JSONL 导出、定时/手动治理快照/差异/HTML 可视化/本地与 S3 归档/对象索引与恢复校验/生命周期策略、生产阈值校准、自动校准实验分组/守卫/覆盖停止条件/定时计划/回滚/漂移保护/采纳/历史对比/HTML 复盘/Prometheus 指标与审计、发布版本信息、发布/回滚与运维自动化脚本模拟、备份演练、上下文/成本/工具类型评分、策略化额度窗口、滚动窗口告警、Prometheus 端点、多协议 OpenAI/Anthropic/Gemini/Ollama/Azure 转换、本地向导与用户目录配置、归档列表/恢复/清理、消息级模型溯源、API Key 生命周期、管理审计、模型控制、额度调整和切换审计过滤分页统计链路。
+当前自动化测试 **362 项，0 失败，0 错误**，覆盖跨实例租约互斥与续期、会话串行、上游共享并发、共享 IP/Key 限流、任务单实例执行、并发额度原子记账、策略继承/失效、管理员鉴权、可插拔调度评分、规则权重/灰度/解释、细粒度真实流量画像与日级容量预测、小时级序列/时间段画像/峰值/延迟分位/token 成本预测与校准区间、十类长周期数据治理、治理趋势对比/保留建议与 CSV/JSONL 导出、定时/手动治理快照/差异/HTML 可视化/本地与 S3 归档/对象索引与恢复校验/生命周期策略、生产阈值校准、自动校准实验分组/守卫/覆盖停止条件/定时计划/回滚/漂移保护/采纳/历史对比/HTML 复盘/Prometheus 指标与审计、发布版本信息、发布/回滚与运维自动化脚本模拟、备份演练、上下文/成本/工具类型评分、策略化额度窗口、滚动窗口告警、Prometheus 端点、生产配置启动守卫、中国区不可用模型过滤、伪造转发头防护、SNAPSHOT 发布拒绝、多协议 OpenAI/Anthropic/Gemini/Ollama/Azure 转换、本地向导与用户目录配置、归档列表/恢复/清理、消息级模型溯源、API Key 生命周期、管理审计、模型控制、额度调整和切换审计过滤分页统计链路。
 
 ## 目录结构
 

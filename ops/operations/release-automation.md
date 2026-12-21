@@ -16,7 +16,7 @@
 
 ## 2. 版本与镜像标签
 
-- 项目使用 Maven CI-friendly `revision`，本地默认 `1.0.0-SNAPSHOT`；标签 `v1.2.3` 发布时注入 `-Drevision=1.2.3`。
+- 项目使用 Maven CI-friendly `revision`，当前基线为 `1.0.0`；标签 `vX.Y.Z` 发布时注入 `-Drevision=X.Y.Z`。发布、部署与回滚脚本会拒绝 `SNAPSHOT` 版本。
 - JAR 文件名、Spring Boot `build-info`、`/actuator/info`、镜像 OCI 标签均使用同一版本。
 - 推送 `vX.Y.Z` 标签后，发布工作流写入：
   - `ghcr.io/<owner>/openrouter-relay:X.Y.Z`

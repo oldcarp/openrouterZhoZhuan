@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI
+
+from .api import admin, auth, chat, health, models, sessions, switches
+from .auth import AuthService
+from .config import Settings
+from .db import Database
+from .errors import install_exception_handlers
+from .logging_config import configure_logging
+from .metrics import RelayMetrics
+from .models.service import ModelService
+from .provider.openrouter import OpenRouterClient
+from .quota import QuotaService
+from .rate_limit import RateLimiter
+from .relay import RelayService
+from .services import Services
+from .sessions import SessionService
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    settings: Settings | None = None,
+    provider: OpenRouterClient | Any | None = None,
+) -> FastAPI:
+    settings = settings or Settings()
+    settings.validate_production()
+    configure_logging(settings.log_level)
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    database = Database(settings.sqlalchemy_url())
+    database.migrate()
+
+    auth_service = AuthService(database, settings)
+    auth_service.ensure_static_key()
+    model_service = ModelService(database, settings)
+    provider_client = provider or OpenRouterClient(settings)
+    quota_service = QuotaService(database, settings)
+    metrics = RelayMetrics()
+    rate_limiter = RateLimiter(database, settings, metrics)
+    session_service = SessionService(database, settings)
+    relay_service = RelayService(
+        database=database,
+        settings=settings,
+        models=model_service,
+        quota=quota_service,
+        sessions=session_service,
+        metrics=metrics,
+        provider=provider_client,
+    )
+    services = Services(
+        settings=settings,
+        database=database,
+        auth=auth_service,
+        models=model_service,
+        provider=provider_client,
+        quota=quota_service,
+        rate_limiter=rate_limiter,
+        sessions=session_service,
+        metrics=metrics,
+        relay=relay_service,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        refresh_task: asyncio.Task | None = None
+        if (
+            settings.relay_refresh_enabled
+            and settings.openrouter_api_key.strip()
+            and settings.relay_refresh_interval_seconds > 0
+        ):
+            refresh_task = asyncio.create_task(_refresh_loop(services))
+        try:
+            yield
+        finally:
+            if refresh_task is not None:
+                refresh_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await refresh_task
+            if hasattr(provider_client, "aclose"):
+                await provider_client.aclose()
+            database.dispose()
+
+    app = FastAPI(
+        title="WorkBuddy OpenRouter Relay",
+        version=settings.version,
+        lifespan=lifespan,
+    )
+    app.state.services = services
+    install_exception_handlers(app)
+    app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(models.router)
+    app.include_router(chat.router)
+    app.include_router(sessions.router)
+    app.include_router(switches.router)
+    app.include_router(admin.router)
+    return app
+
+
+async def _refresh_loop(services: Services) -> None:
+    while True:
+        await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
+        try:
+            await services.models.refresh(services.provider)
+        except Exception:
+            logger.exception("scheduled model refresh failed")

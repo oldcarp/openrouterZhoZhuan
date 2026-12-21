@@ -2,6 +2,7 @@
 
 - [生产上线检查清单](production-readiness.md)
 - [部署与滚动升级](deployment.md)
+- [WorkBuddy 云应用重写方案](../../WORKBUDDY_REWRITE_PLAN.md)
 - [发布自动化与回滚](release-automation.md)
 - [运维自动化与自愈](ops-automation.md)
 - [长周期数据治理](data-governance.md)
@@ -14,7 +15,10 @@
 - [容量规划](capacity-planning.md)
 - [告警处置 Runbook](alert-runbook.md)
 - [监控与 Dashboard](../monitoring/README.md)
+- [监控 Compose 栈](../monitoring/docker-compose.yml)
 - [Docker 与 Compose](../docker/docker-compose.yml)
+- [TLS 反向代理配置](../docker/nginx.conf)
+- [目标环境真实冒烟](../scripts/smoke-production.ps1)
 - [PostgreSQL 备份/恢复脚本](../scripts/backup-postgres.sh)
 - [SQLite 备份脚本](../scripts/backup-sqlite.ps1)
 - [PostgreSQL 备份演练](../scripts/drill-backup-postgres.sh)

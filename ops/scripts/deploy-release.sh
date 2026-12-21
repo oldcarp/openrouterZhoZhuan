@@ -29,6 +29,7 @@ acquire_release_lock
 derive_health_urls
 
 target_version="${EXPECTED_VERSION:-$(derive_image_version "$IMAGE")}"
+validate_release_version "$target_version"
 target_revision="${EXPECTED_REVISION:-unknown}"
 old_image=""
 if [[ -f "$CURRENT_STATE" ]]; then

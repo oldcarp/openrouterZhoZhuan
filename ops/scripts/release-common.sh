@@ -29,6 +29,14 @@ validate_safe_value() {
   [[ "$value" =~ ^[A-Za-z0-9._:/@+-]*$ ]] || die_release "invalid ${label}: $value"
 }
 
+validate_release_version() {
+  local version="${1:-}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] \
+    || die_release "release version must be semantic: ${version:-<missing>}"
+  [[ "${version^^}" != *-SNAPSHOT ]] \
+    || die_release "refusing to deploy SNAPSHOT version: $version"
+}
+
 derive_image_version() {
   local image="${1%%@*}"
   local leaf="${image##*/}"

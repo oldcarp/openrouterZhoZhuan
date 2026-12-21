@@ -30,7 +30,7 @@ class ProtocolChatBridgeTest {
     @Test
     void resolvesKnownModelAndAutoRoutesUnknownAliases() {
         when(registry.find("free-model")).thenReturn(Optional.of(
-                ModelInfo.builder().id("free-model").enabled(true).build()));
+                ModelInfo.builder().id("free-model").enabled(true).chinaAvailable(true).build()));
 
         assertThat(bridge.resolveModel("free-model")).isEqualTo("free-model");
         assertThat(bridge.resolveModel("models/free-model")).isEqualTo("free-model");

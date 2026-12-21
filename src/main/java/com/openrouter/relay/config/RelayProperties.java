@@ -40,7 +40,7 @@ public class RelayProperties {
     public static class Compat {
         private String localToken = "";
         private String localUsername = "local-compat";
-        private boolean anonymousLoopback = true;
+        private boolean anonymousLoopback = false;
         private boolean autoRouteUnknownModels = true;
     }
 
@@ -181,7 +181,7 @@ public class RelayProperties {
         @Getter
         @Setter
         public static class Archive {
-            private String mode = "none";
+            private String mode = "local";
             private String localDirectory = "data/governance-snapshots";
             private String s3Endpoint = "";
             private String s3Region = "us-east-1";

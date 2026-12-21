@@ -690,7 +690,11 @@
   "templating": {
     "list": [
       {
-        "current": {},
+        "current": {
+          "selected": true,
+          "text": "Prometheus",
+          "value": "openrouter-relay-prometheus"
+        },
         "hide": 0,
         "includeAll": false,
         "label": "Prometheus",

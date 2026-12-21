@@ -17,7 +17,7 @@ public class ModelRouter {
         String requested = request.getModel();
         if (requested != null && !requested.isBlank() && !"auto".equalsIgnoreCase(requested)) {
             return modelRegistry.find(requested)
-                    .filter(model -> model.isEnabled())
+                    .filter(model -> model.isEnabled() && Boolean.TRUE.equals(model.getChinaAvailable()))
                     .orElseThrow(() -> ApiException.notFound("指定模型不存在或未启用"));
         }
         return routerStrategy.select(request, modelRegistry.listEnabled());

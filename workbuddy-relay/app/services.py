@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .auth import AuthService
+from .config import Settings
+from .db import Database
+from .metrics import RelayMetrics
+from .models.service import ModelService
+from .provider.openrouter import OpenRouterClient
+from .quota import QuotaService
+from .rate_limit import RateLimiter
+from .relay import RelayService
+from .sessions import SessionService
+
+
+@dataclass
+class Services:
+    settings: Settings
+    database: Database
+    auth: AuthService
+    models: ModelService
+    provider: OpenRouterClient | Any
+    quota: QuotaService
+    rate_limiter: RateLimiter
+    sessions: SessionService
+    metrics: RelayMetrics
+    relay: RelayService

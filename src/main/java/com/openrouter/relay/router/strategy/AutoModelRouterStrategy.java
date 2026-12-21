@@ -16,7 +16,7 @@ public class AutoModelRouterStrategy implements RouterStrategy {
         boolean needsTools = needsTools(request);
         List<ModelInfo> pool = candidates.stream()
                 .filter(model -> modality.equalsIgnoreCase(model.getModality()))
-                .filter(model -> Boolean.TRUE.equals(model.getChinaAvailable()) || "text".equals(modality))
+                .filter(model -> Boolean.TRUE.equals(model.getChinaAvailable()))
                 .filter(model -> Boolean.TRUE.equals(model.getReasoning()) || !needsReasoning)
                 .filter(model -> Boolean.TRUE.equals(model.getTools()) || !needsTools)
                 .filter(model -> model.getHealthScore() == null || model.getHealthScore() >= 0)

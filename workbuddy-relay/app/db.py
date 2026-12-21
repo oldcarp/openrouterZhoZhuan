@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    Float,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    inspect,
+    select,
+    text,
+)
+from sqlalchemy.engine import Connection, Engine
+
+
+def utc_now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class MigrationConflictError(RuntimeError):
+    pass
+
+
+METADATA = MetaData()
+
+SCHEMA_MIGRATIONS = Table(
+    "schema_migrations",
+    METADATA,
+    Column("version", String(64), primary_key=True),
+    Column("applied_at", BigInteger, nullable=False),
+)
+
+USERS = Table(
+    "users",
+    METADATA,
+    Column("id", String(64), primary_key=True),
+    Column("username", String(64), nullable=False, unique=True),
+    Column("email", String(254), nullable=False, unique=True),
+    Column("password_hash", String(128), nullable=False),
+    Column("role", String(32), nullable=False),
+    Column("tenant_id", String(128), nullable=False, default="default"),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("last_login_at", BigInteger, nullable=True),
+)
+
+API_KEYS = Table(
+    "api_keys",
+    METADATA,
+    Column("id", String(64), primary_key=True),
+    Column("user_id", String(64), nullable=False),
+    Column("name", String(128), nullable=False),
+    Column("prefix", String(16), nullable=False),
+    Column("key_hash", String(128), nullable=False, unique=True),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("expires_at", BigInteger, nullable=True),
+    Column("last_used_at", BigInteger, nullable=True),
+    Column("rate_limit_rpm", Integer, nullable=False, default=0),
+    Column("monthly_quota", Integer, nullable=True),
+    Column("used_quota", Integer, nullable=True),
+    Column("created_at", BigInteger, nullable=False),
+    Index("idx_api_keys_user", "user_id"),
+)
+
+MODELS = Table(
+    "models",
+    METADATA,
+    Column("id", String(128), primary_key=True),
+    Column("name", String(256), nullable=False),
+    Column("context_length", BigInteger, nullable=True),
+    Column("input_cost", Float, nullable=False, default=0.0),
+    Column("output_cost", Float, nullable=False, default=0.0),
+    Column("reasoning", Boolean, nullable=False, default=False),
+    Column("tools", Boolean, nullable=False, default=False),
+    Column("modality", String(64), nullable=False, default="text"),
+    Column("category", String(64), nullable=True),
+    Column("description", String(1024), nullable=True),
+    Column("input_modalities", String(2048), nullable=False, default="text"),
+    Column("supported_parameters", String(2048), nullable=False, default=""),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("priority", String(16), nullable=False, default="9"),
+    Column("tier", String(16), nullable=True),
+    Column("health_score", Float, nullable=False, default=100.0),
+    Column("china_available", Boolean, nullable=False, default=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("rate_limited_until", BigInteger, nullable=True),
+    Column("rate_limit_count", Integer, nullable=True, default=0),
+)
+
+SESSIONS = Table(
+    "sessions",
+    METADATA,
+    Column("id", String(64), primary_key=True),
+    Column("user_id", String(64), nullable=False),
+    Column("api_key_id", String(64), nullable=True),
+    Column("title", String(256), nullable=True),
+    Column("current_model", String(128), nullable=False, default=""),
+    Column("status", String(32), nullable=False, default="active"),
+    Column("messages_json", Text, nullable=False, default="[]"),
+    Column("message_count", Integer, nullable=False, default=0),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("expires_at", BigInteger, nullable=True),
+    Index("idx_sessions_user", "user_id"),
+)
+
+ARCHIVED_SESSIONS = Table(
+    "archived_sessions",
+    METADATA,
+    Column("id", String(64), primary_key=True),
+    Column("user_id", String(64), nullable=False),
+    Column("api_key_id", String(64), nullable=True),
+    Column("title", String(256), nullable=True),
+    Column("current_model", String(128), nullable=False, default=""),
+    Column("messages_json", Text, nullable=False, default="[]"),
+    Column("message_count", Integer, nullable=False, default=0),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+    Column("expires_at", BigInteger, nullable=True),
+    Column("archived_at", BigInteger, nullable=False),
+    Index("idx_archived_sessions_user", "user_id"),
+)
+
+API_KEY_QUOTAS = Table(
+    "api_key_quotas",
+    METADATA,
+    Column("id", String(256), primary_key=True),
+    Column("api_key_id", String(64), nullable=False),
+    Column("date", String(10), nullable=False),
+    Column("model_id", String(128), nullable=False),
+    Column("token_limit", Integer, nullable=False),
+    Column("used_tokens", Integer, nullable=False, default=0),
+    Column("request_window_limit", Integer, nullable=False, default=0),
+    Column("request_window_used", Integer, nullable=False, default=0),
+    UniqueConstraint("api_key_id", "model_id", "date", name="ux_api_key_quotas_key_model_date"),
+    Index("idx_quotas_key", "api_key_id"),
+    Index("idx_quotas_date", "date"),
+)
+
+MODEL_SWITCHES = Table(
+    "model_switches",
+    METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("switch_time", BigInteger, nullable=False),
+    Column("session_id", String(128), nullable=True),
+    Column("from_model", String(128), nullable=True),
+    Column("to_model", String(128), nullable=True),
+    Column("reason", String(64), nullable=True),
+    Column("status", String(32), nullable=True),
+    Column("user_id", String(64), nullable=True),
+    Column("api_key_id", String(64), nullable=True),
+    Column("upstream_status", Integer, nullable=True),
+    Column("error_type", String(64), nullable=True),
+    Column("error_message", String(512), nullable=True),
+    Column("backoff_millis", BigInteger, nullable=True),
+    Column("retry_count", BigInteger, nullable=True),
+    Index("idx_model_switches_time", "switch_time"),
+    Index("idx_model_switches_user", "user_id"),
+)
+
+MANAGEMENT_AUDIT = Table(
+    "management_audit",
+    METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("created_at", BigInteger, nullable=False),
+    Column("actor_user_id", String(64), nullable=True),
+    Column("actor_api_key_id", String(64), nullable=True),
+    Column("action", String(64), nullable=False),
+    Column("target_type", String(32), nullable=False),
+    Column("target_id", String(128), nullable=True),
+    Column("detail_json", Text, nullable=True),
+)
+
+RELAY_LOCKS = Table(
+    "relay_locks",
+    METADATA,
+    Column("lock_key", String(191), primary_key=True),
+    Column("owner_id", String(191), nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+)
+
+RELAY_RATE_LIMIT_EVENTS = Table(
+    "relay_rate_limit_events",
+    METADATA,
+    Column("event_id", String(64), primary_key=True),
+    Column("bucket_key", String(191), nullable=False),
+    Column("event_time", BigInteger, nullable=False),
+    Index("idx_relay_rate_limit_bucket_time", "bucket_key", "event_time"),
+)
+
+LEGACY_TABLES = {
+    "users",
+    "api_keys",
+    "models",
+    "sessions",
+    "archived_sessions",
+    "api_key_quotas",
+    "model_switches",
+    "management_audit",
+    "relay_policies",
+    "relay_scheduling_rules",
+    "model_traffic_daily",
+    "model_traffic_breakdown_daily",
+    "model_traffic_hourly",
+    "operational_events",
+    "operational_metrics_daily",
+    "governance_report_snapshots",
+    "governance_archive_objects",
+    "calibration_experiments",
+    "calibration_experiment_metrics_daily",
+    "calibration_experiment_plans",
+}
+
+
+class Database:
+    def __init__(self, url: str) -> None:
+        connect_args: dict[str, Any] = {}
+        if url.startswith("sqlite:"):
+            connect_args = {"check_same_thread": False, "timeout": 5}
+        self.engine: Engine = create_engine(
+            url,
+            future=True,
+            pool_pre_ping=True,
+            connect_args=connect_args,
+        )
+        if url.startswith("sqlite:"):
+            event.listen(self.engine, "connect", self._configure_sqlite)
+
+    @staticmethod
+    def _configure_sqlite(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    def migrate(self) -> None:
+        lock_connection: Connection | None = None
+        if self.engine.dialect.name == "postgresql":
+            lock_connection = self.engine.connect()
+            lock_connection.execute(text("SELECT pg_advisory_lock(795812341)"))
+            lock_connection.commit()
+        try:
+            self._migrate_locked()
+        finally:
+            if lock_connection is not None:
+                try:
+                    lock_connection.execute(text("SELECT pg_advisory_unlock(795812341)"))
+                    lock_connection.commit()
+                finally:
+                    lock_connection.close()
+
+    def _migrate_locked(self) -> None:
+        from .migrations import MIGRATIONS
+
+        existing = set(inspect(self.engine).get_table_names())
+        if "schema_migrations" not in existing:
+            legacy = existing & LEGACY_TABLES
+            if legacy:
+                names = ", ".join(sorted(legacy)[:6])
+                raise MigrationConflictError(
+                    "检测到旧 Java 服务数据库但没有 schema_migrations；"
+                    f"请先执行离线迁移/ETL，不要直接启动新版。发现表: {names}"
+                )
+            with self.engine.begin() as conn:
+                SCHEMA_MIGRATIONS.create(conn, checkfirst=True)
+
+        with self.engine.begin() as conn:
+            applied = {row[0] for row in conn.execute(select(SCHEMA_MIGRATIONS.c.version)).all()}
+            for version, migration in MIGRATIONS:
+                if version in applied:
+                    continue
+                migration(conn)
+                conn.execute(
+                    SCHEMA_MIGRATIONS.insert().values(
+                        version=version,
+                        applied_at=utc_now_ms(),
+                    )
+                )
+
+    def dispose(self) -> None:
+        self.engine.dispose()

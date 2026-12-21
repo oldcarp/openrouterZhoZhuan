@@ -20,7 +20,7 @@
     <description>OpenRouter免费模型API中转服务 - 零成本调用OpenRouter免费模型</description>
 
     <properties>
-        <revision>1.0.0-SNAPSHOT</revision>
+        <revision>1.0.0</revision>
         <java.version>17</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sqlite-jdbc.version>3.46.0.1</sqlite-jdbc.version>

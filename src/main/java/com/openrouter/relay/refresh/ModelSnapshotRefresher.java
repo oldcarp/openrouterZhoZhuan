@@ -97,7 +97,7 @@ public class ModelSnapshotRefresher {
 
     public ModelSnapshot currentSnapshot() {
         return snapshotStore.current().orElseGet(() -> {
-            List<ModelInfo> models = DefaultModelCatalog.models();
+            List<ModelInfo> models = availableDefaultModels();
             ModelSnapshot snapshot = new ModelSnapshot(LocalDate.now(), LocalDateTime.now(), models);
             snapshotStore.save(snapshot);
             return snapshot;
@@ -106,7 +106,7 @@ public class ModelSnapshotRefresher {
 
     private List<ModelInfo> fetchRemoteSafely() {
         if (!enabled || apiKey == null || apiKey.isBlank()) {
-            return DefaultModelCatalog.models();
+            return availableDefaultModels();
         }
         Request request = new Request.Builder()
                 .url(baseUrl + "/models")
@@ -118,7 +118,7 @@ public class ModelSnapshotRefresher {
                 String body = response.body() == null ? "" : response.body().string();
                 UpstreamError error = errorClassifier.classify(response.code(), body);
                 log.warn("OpenRouter 模型拉取失败，使用本地快照: {}", error.getMessage());
-                return DefaultModelCatalog.models();
+                return availableDefaultModels();
             }
             JsonNode root = objectMapper.readTree(response.body() == null ? "{}" : response.body().string());
             List<ModelInfo> models = new ArrayList<>();
@@ -126,12 +126,22 @@ public class ModelSnapshotRefresher {
                     .filter(node -> node.path("id").asText().contains(":free"))
                     .map(this::toModelInfo)
                     .filter(model -> !BLOCKED_IDS.contains(model.getId()))
+                    .filter(model -> Boolean.TRUE.equals(model.getChinaAvailable()))
                     .forEach(models::add);
             return models;
         } catch (IOException exception) {
             log.warn("OpenRouter 模型拉取异常，使用本地快照: {}", exception.getMessage());
-            return DefaultModelCatalog.models();
+            return availableDefaultModels();
         }
+    }
+
+    /**
+     * 首次刷新前也不能把中国区域不可用模型暴露为启用候选。
+     */
+    private List<ModelInfo> availableDefaultModels() {
+        return DefaultModelCatalog.models().stream()
+                .filter(model -> Boolean.TRUE.equals(model.getChinaAvailable()))
+                .toList();
     }
 
     /**

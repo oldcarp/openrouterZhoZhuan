@@ -26,6 +26,7 @@ public class ModelRegistry {
 
     public List<ModelInfo> listEnabled() {
         return modelRepository.findByEnabledTrueOrderByPriorityAsc().stream()
+                .filter(EntityModel::isChinaAvailable)
                 .map(this::toModelInfo)
                 .sorted(Comparator.comparingInt(info -> parsePriority(info.getPriority())))
                 .toList();

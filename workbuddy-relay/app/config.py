@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ConfigurationError(ValueError):
+    pass
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    version: str = "0.1.0"
+    port: int = Field(default=8080, ge=1, le=65535)
+    runtime_mode: Literal["development", "production", "test"] = "development"
+
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    relay_admin_username: str = ""
+    database_url: str = ""
+    data_dir: Path = Path("data")
+    relay_allow_sqlite_production: bool = False
+
+    relay_rate_limit_ip_rpm: int = 20
+    relay_rate_limit_global_rpm: int = 500
+    relay_compat_anonymous_loopback: bool = False
+    relay_compat_local_token: str = ""
+    relay_compat_auto_route_unknown_models: bool = True
+
+    relay_upstream_max_concurrency: int = 4
+    relay_upstream_connect_timeout_ms: int = 5_000
+    relay_upstream_read_timeout_ms: int = 300_000
+    relay_stream_timeout_ms: int = 300_000
+    relay_upstream_max_retries: int = 2
+    relay_429_backoff_ms: int = 30_000
+
+    relay_governance_archive_mode: str = "local"
+    relay_governance_archive_local_directory: str = ""
+    governance_s3_endpoint: str = ""
+    governance_s3_region: str = "us-east-1"
+    governance_s3_bucket: str = ""
+    governance_s3_prefix: str = "governance/snapshots"
+    governance_s3_access_key: str = ""
+    governance_s3_secret_key: str = ""
+    governance_s3_session_token: str = ""
+
+    relay_session_retention_days: int = 30
+    relay_session_max_messages: int = 40
+    relay_quota_default_daily_token_limit: int = 1_000_000_000
+    relay_refresh_enabled: bool = True
+    relay_refresh_interval_seconds: int = 86_400
+
+    business_timezone: str = "Asia/Shanghai"
+    trust_proxy: bool = False
+    trusted_proxy_cidrs: str = ""
+    log_level: str = "INFO"
+
+    def sqlalchemy_url(self) -> str:
+        if self.database_url.strip():
+            url = self.database_url.strip()
+            if url.startswith("postgres://"):
+                return "postgresql+psycopg://" + url[len("postgres://") :]
+            if url.startswith("postgresql://"):
+                return "postgresql+psycopg://" + url[len("postgresql://") :]
+            return url
+        path = (self.data_dir / "relay.db").resolve()
+        return "sqlite:///" + path.as_posix()
+
+    def local_archive_directory(self) -> Path:
+        if self.relay_governance_archive_local_directory.strip():
+            return Path(self.relay_governance_archive_local_directory).resolve()
+        return (self.data_dir / "governance-snapshots").resolve()
+
+    def trusted_networks(self) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        result: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in self.trusted_proxy_cidrs.split(","):
+            value = raw.strip()
+            if value:
+                result.append(ipaddress.ip_network(value, strict=False))
+        return result
+
+    def validate_production(self) -> None:
+        if self.runtime_mode != "production":
+            return
+        self._require_secret("OPENROUTER_API_KEY", self.openrouter_api_key)
+        if not self.relay_admin_username.strip() or self._is_placeholder(self.relay_admin_username):
+            self._fail("RELAY_ADMIN_USERNAME 未配置为有效值")
+        if not self.database_url.strip() and not self.relay_allow_sqlite_production:
+            self._fail(
+                "生产环境必须配置 DATABASE_URL，或显式设置 RELAY_ALLOW_SQLITE_PRODUCTION=true"
+            )
+        if self.relay_compat_anonymous_loopback:
+            self._fail("生产环境必须设置 RELAY_COMPAT_ANONYMOUS_LOOPBACK=false")
+        mode = self.relay_governance_archive_mode.strip().lower()
+        if mode in ("", "none"):
+            self._fail("RELAY_GOVERNANCE_ARCHIVE_MODE 不能为 none，必须配置 local 或 s3")
+        if mode == "local":
+            if not str(self.local_archive_directory()):
+                self._fail("本地归档目录不能为空")
+        elif mode == "s3":
+            self._require_configured("GOVERNANCE_S3_ENDPOINT", self.governance_s3_endpoint)
+            self._require_configured("GOVERNANCE_S3_BUCKET", self.governance_s3_bucket)
+            self._require_secret("GOVERNANCE_S3_ACCESS_KEY", self.governance_s3_access_key)
+            self._require_secret("GOVERNANCE_S3_SECRET_KEY", self.governance_s3_secret_key)
+        else:
+            self._fail(f"不支持的归档模式: {mode}")
+
+    def _require_secret(self, name: str, value: str) -> None:
+        if not value.strip() or self._is_placeholder(value):
+            self._fail(f"{name} 未配置为有效值")
+
+    def _require_configured(self, name: str, value: str) -> None:
+        if not value.strip() or self._is_placeholder(value):
+            self._fail(f"{name} 未配置为有效值")
+
+    @staticmethod
+    def _is_placeholder(value: str) -> bool:
+        normalized = value.strip().lower()
+        return (
+            normalized.startswith("replace-with")
+            or normalized.startswith("your-")
+            or normalized.startswith("example")
+            or "change-me" in normalized
+            or "changeme" in normalized
+        )
+
+    def _fail(self, message: str) -> None:
+        raise ConfigurationError(f"生产配置校验失败: {message}")

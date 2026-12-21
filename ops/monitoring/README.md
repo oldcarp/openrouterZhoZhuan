@@ -27,7 +27,21 @@
 | `relay_calibration_experiment_transitions_total{experiment,mode,status,outcome,action}` | 实验状态转换次数 |
 | `relay_calibration_experiment_plan_events_total{action,status}` | 定时计划管理与启动事件 |
 
-## 启动监控
+## Docker Compose 启动
+
+标准 Relay Compose 网络名默认为 `openrouter-relay_relay-net`。先启动 Relay，再执行：
+
+```powershell
+cd ops/monitoring
+Copy-Item .env.example .env
+# 修改 ALERT_WEBHOOK_URL 与 GRAFANA_ADMIN_PASSWORD 为真实值
+docker compose up -d
+docker compose ps
+```
+
+Compose 会启动 Prometheus `127.0.0.1:9090`、Alertmanager `127.0.0.1:9093` 和 Grafana `127.0.0.1:3000`，并自动配置 Prometheus 数据源与仪表盘。`ALERT_WEBHOOK_URL` 必须指向可接收 Alertmanager Webhook JSON 的真实端点；未配置时 Compose 配置校验失败，仍是示例占位地址时 Alertmanager 容器会拒绝启动。管理端口只绑定回环地址，远程查看请使用 SSH 隧道。
+
+多实例或非标准网络部署时，修改 `prometheus-compose.yml` 的 `targets`，并通过 `RELAY_NETWORK` 指定 Relay 实际网络名；也可不使用 Compose，按以下手工步骤部署：
 
 1. 按实际实例地址修改 `prometheus.yml` 的 `targets`。
 2. 将 `prometheus.yml` 和 `alerts.yml` 挂载到 Prometheus 配置目录并启动 Prometheus。

@@ -29,7 +29,7 @@ class ModelSnapshotRefresherReasoningTest {
         ObjectMapper mapper = new ObjectMapper();
         var root = mapper.createObjectNode();
         var model = mapper.createObjectNode();
-        model.put("id", "vendor/cost-model:free");
+        model.put("id", "z-ai/cost-model:free");
         model.put("name", "Cost Model");
         model.put("context_length", 32_000);
         var architecture = model.putObject("architecture");
@@ -38,7 +38,13 @@ class ModelSnapshotRefresherReasoningTest {
         var pricing = model.putObject("pricing");
         pricing.put("prompt", "0.000001");
         pricing.put("completion", "0.000002");
-        root.putArray("data").add(model);
+        var unavailable = mapper.createObjectNode();
+        unavailable.put("id", "vendor/unavailable:free");
+        unavailable.put("name", "Unavailable Model");
+        unavailable.put("context_length", 32_000);
+        unavailable.putObject("architecture").putArray("input_modalities").add("text");
+        unavailable.putArray("supported_parameters").add("tools");
+        root.putArray("data").add(model).add(unavailable);
         String body = mapper.writeValueAsString(root);
         OkHttpClient client = new OkHttpClient.Builder()
                 .addInterceptor(chain -> new Response.Builder()
@@ -60,8 +66,11 @@ class ModelSnapshotRefresherReasoningTest {
                 new ModelSnapshotStore(tempDir.resolve("cost-snapshot.json")),
                 "https://example.test/api/v1", "test-key", true);
 
-        ModelInfo parsed = refresher.refresh().models().get(0);
+        var refreshed = refresher.refresh();
+        ModelInfo parsed = refreshed.models().get(0);
 
+        assertThat(refreshed.models()).extracting(ModelInfo::getId)
+                .containsExactly("z-ai/cost-model:free");
         assertThat(parsed.getInputCost()).isEqualTo(0.000001D);
         assertThat(parsed.getOutputCost()).isEqualTo(0.000002D);
     }

@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: openrouter-relay
+    orgId: 1
+    folder: OpenRouter Relay
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

@@ -32,6 +32,18 @@ class ModelRegistryManagementTest {
     }
 
     @Test
+    void listEnabledExcludesModelsUnavailableInChina() {
+        EntityModel available = entity("available", "0", true);
+        available.setChinaAvailable(true);
+        EntityModel unavailable = entity("unavailable", "0", true);
+        unavailable.setChinaAvailable(false);
+        when(repository.findByEnabledTrueOrderByPriorityAsc()).thenReturn(List.of(unavailable, available));
+
+        assertThat(registry.listEnabled()).extracting(ModelInfo::getId).containsExactly("available");
+        assertThat(registry.listByPool("text")).extracting(ModelInfo::getId).containsExactly("available");
+    }
+
+    @Test
     void listsAllModelsIncludingDisabledSortedByPriority() {
         EntityModel disabled = entity("disabled", "9", false);
         EntityModel primary = entity("primary", "0", true);
@@ -47,6 +59,7 @@ class ModelRegistryManagementTest {
         EntityModel entity = new EntityModel();
         entity.setId(id);
         entity.setName(id);
+        entity.setModality("text");
         entity.setPriority(priority);
         entity.setEnabled(enabled);
         entity.setHealthScore(100.0D);

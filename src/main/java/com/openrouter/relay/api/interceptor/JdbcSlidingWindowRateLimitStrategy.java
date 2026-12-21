@@ -98,10 +98,7 @@ public class JdbcSlidingWindowRateLimitStrategy implements RateLimitStrategy, Ap
     }
 
     private String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
+        // 只信任容器解析后的远端地址；可信反向代理由 server.forward-headers-strategy=native 处理。
         return request.getRemoteAddr();
     }
 
