@@ -187,7 +187,10 @@ def test_governance_trends_and_export(client_factory) -> None:
     assert comparisons["eventTotal"]["currentTotal"] >= 1
     assert comparisons["eventTotal"]["direction"] in ("up", "down", "flat")
     assert len(trend_body["retentionRecommendations"]) == 10
-    assert trend_body["capacityForecast"] is None
+    forecast = trend_body["capacityForecast"]
+    assert forecast is not None
+    assert forecast["historyDays"] == 7 and forecast["horizonDays"] == 7
+    assert len(forecast["dailyForecast"]) == 7
     assert client.get("/v1/admin/governance/trends?days=0", headers=headers).status_code == 400
 
     csv_export = client.get(
@@ -279,7 +282,11 @@ def test_snapshot_diff_visualize_download_and_local_archive(client_factory, tmp_
     assert len(archived_bytes) == snapshot["payloadSizeBytes"]
     payload = json.loads(archived_bytes.decode("utf-8"))
     assert len(payload["governanceReport"]["datasets"]) == 10
-    assert "trendReport" in payload and payload["hourlyCapacity"] is None
+    assert "trendReport" in payload
+    hourly_capacity = payload["hourlyCapacity"]
+    assert hourly_capacity is not None
+    assert hourly_capacity["historyDays"] == 7 and hourly_capacity["horizonHours"] == 24
+    assert len(hourly_capacity["hourlyForecast"]) == 24
 
     listed = client.get("/v1/admin/governance/snapshots", headers=headers).json()
     assert len(listed) == 1 and listed[0]["id"] == snapshot_id

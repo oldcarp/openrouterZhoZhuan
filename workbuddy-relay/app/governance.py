@@ -138,10 +138,17 @@ def _truncate(value: str | None, limit: int = MAX_ERROR_LENGTH) -> str | None:
 class GovernanceService:
     """数据治理：十类数据集报表、分批清理（dry-run / 批次保护）、趋势与 CSV/JSONL 导出。"""
 
-    def __init__(self, database: Database, settings: Settings, locks: Any | None = None) -> None:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        locks: Any | None = None,
+        capacity: Any | None = None,
+    ) -> None:
         self.database = database
         self.settings = settings
         self.locks = locks
+        self.capacity = capacity
         self._cleanup_lock = threading.Lock()
 
     # ------------------------------------------------------------------ helpers
@@ -583,19 +590,49 @@ class GovernanceService:
         for item in report["datasets"]:
             total_rows = max(1, int(item["totalRows"]))
             share = round(int(item["eligibleRows"]) / total_rows, 4)
+            current_days = int(item["retentionDays"])
+            eligible_rows = int(item["eligibleRows"])
+            recommended = current_days
+            if current_days <= 0:
+                action = "keep"
+                reason = "permanent_retention"
+            elif int(item["totalRows"]) == 0 or eligible_rows == 0:
+                action = "keep"
+                reason = "no_expired_rows"
+            elif int(item["totalRows"]) >= 1_000 and share >= 0.25:
+                recommended = max(30, int(current_days * 0.75))
+                action = "reduce" if recommended < current_days else "cleanup_now"
+                reason = (
+                    "high_expired_share"
+                    if recommended < current_days
+                    else "minimum_retention_floor"
+                )
+            else:
+                action = "cleanup_now"
+                reason = "eligible_rows_present"
             recommendations.append(
                 {
                     "dataset": item["dataset"],
-                    "currentRetentionDays": item["retentionDays"],
-                    "recommendedRetentionDays": item["retentionDays"],
+                    "currentRetentionDays": current_days,
+                    "recommendedRetentionDays": recommended,
                     "totalRows": item["totalRows"],
-                    "eligibleRows": item["eligibleRows"],
+                    "eligibleRows": eligible_rows,
                     "eligibleShare": share,
-                    "action": "keep",
-                    "reason": "按当前保留策略运行，可清理行占比 " + f"{share:.2%}",
-                    "safetyNote": "容量预测与阈值校准（WP-5）接入后将给出自动建议",
+                    "action": action,
+                    "reason": reason,
+                    "safetyNote": (
+                        "变更前备份并先执行 cleanup dry-run；保留期不得短于所需审计/校准窗口"
+                    ),
                 }
             )
+        forecast = None
+        if self.capacity is not None:
+            try:
+                forecast = self.capacity.forecast(
+                    days, horizon_days if horizon_days is not None else 7
+                )
+            except Exception:
+                forecast = None
         return {
             "generatedAt": self._now_local().replace(tzinfo=None).isoformat(timespec="seconds"),
             "days": days,
@@ -605,7 +642,7 @@ class GovernanceService:
             "previousPeriod": previous_points,
             "comparisons": comparisons,
             "retentionRecommendations": recommendations,
-            "capacityForecast": None,
+            "capacityForecast": forecast,
             "horizonDays": horizon_days if horizon_days is not None else 7,
         }
 
@@ -1046,11 +1083,21 @@ class SnapshotArchiveService:
             int(self.settings.relay_governance_snapshot_window_days),
             int(self.settings.relay_governance_snapshot_horizon_days),
         )
+        hourly_capacity = None
+        capacity = getattr(self.governance, "capacity", None)
+        if capacity is not None:
+            try:
+                hourly_capacity = capacity.hourly_report(
+                    int(self.settings.relay_governance_snapshot_hourly_days),
+                    int(self.settings.relay_governance_snapshot_hourly_horizon_hours),
+                )
+            except Exception:
+                hourly_capacity = None
         payload = {
             "generatedAt": now.replace(tzinfo=None).isoformat(timespec="seconds"),
             "governanceReport": report,
             "trendReport": trend,
-            "hourlyCapacity": None,
+            "hourlyCapacity": hourly_capacity,
         }
         payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         payload_bytes = payload_json.encode("utf-8")
@@ -1149,6 +1196,12 @@ class SnapshotArchiveService:
                     "toStatus": r_item.get("status"),
                 }
             )
+        def hourly_attempts(payload: dict[str, Any]) -> int:
+            hourly = payload.get("hourlyCapacity")
+            if isinstance(hourly, dict):
+                return int(hourly.get("totalAttempts") or 0)
+            return 0
+
         return {
             "fromSnapshotId": from_id,
             "toSnapshotId": to_id,
@@ -1163,7 +1216,8 @@ class SnapshotArchiveService:
             - trend_sum(left_payload, "trafficAttempts"),
             "trafficTokensDelta": trend_sum(right_payload, "trafficTokens")
             - trend_sum(left_payload, "trafficTokens"),
-            "hourlyAttemptsDelta": 0,
+            "hourlyAttemptsDelta": hourly_attempts(right_payload)
+            - hourly_attempts(left_payload),
             "datasets": datasets,
         }
 

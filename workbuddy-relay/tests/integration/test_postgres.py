@@ -80,6 +80,7 @@ def test_concurrent_migrations_are_serialized(pg_database: str) -> None:
             "0004_wp1_operations_metrics",
             "0005_wp3_policies_scheduling",
             "0006_wp4_governance",
+            "0007_wp5_calibration",
         ]
         tables = set(inspect(database.engine).get_table_names())
         assert {

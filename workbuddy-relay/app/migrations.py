@@ -5,6 +5,9 @@ from sqlalchemy.engine import Connection
 
 from .db import (
     ARCHIVED_SESSIONS,
+    CALIBRATION_EXPERIMENT_METRICS_DAILY,
+    CALIBRATION_EXPERIMENT_PLANS,
+    CALIBRATION_EXPERIMENTS,
     GOVERNANCE_ARCHIVE_OBJECTS,
     GOVERNANCE_REPORT_SNAPSHOTS,
     MANAGEMENT_AUDIT,
@@ -64,6 +67,18 @@ def migration_0006_wp4_governance(conn: Connection) -> None:
             index.create(bind=conn, checkfirst=True)
 
 
+def migration_0007_wp5_calibration(conn: Connection) -> None:
+    tables = (
+        CALIBRATION_EXPERIMENTS,
+        CALIBRATION_EXPERIMENT_METRICS_DAILY,
+        CALIBRATION_EXPERIMENT_PLANS,
+    )
+    for table in tables:
+        table.create(bind=conn, checkfirst=True)
+        for index in table.indexes:
+            index.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS = [
     ("0001_initial", migration_0001_initial),
     ("0002_wp1_indexes", migration_0002_wp1_indexes),
@@ -71,4 +86,5 @@ MIGRATIONS = [
     ("0004_wp1_operations_metrics", migration_0004_wp1_operations_metrics),
     ("0005_wp3_policies_scheduling", migration_0005_wp3_policies_scheduling),
     ("0006_wp4_governance", migration_0006_wp4_governance),
+    ("0007_wp5_calibration", migration_0007_wp5_calibration),
 ]

@@ -6,6 +6,8 @@ from typing import Any
 from .alerts import AlertEvaluator
 from .audit import ManagementAuditService
 from .auth import AuthService
+from .calibration import CalibrationService, ThresholdCalibrationService
+from .capacity import CapacityService
 from .config import Settings
 from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
@@ -21,6 +23,7 @@ from .rate_limit import RateLimiter
 from .relay import RelayService
 from .scheduling import SchedulingRuleService
 from .sessions import SessionService
+from .traffic import TrafficService
 
 
 @dataclass
@@ -45,3 +48,7 @@ class Services:
     rules: SchedulingRuleService
     governance: GovernanceService
     snapshots: SnapshotArchiveService
+    traffic: TrafficService
+    capacity: CapacityService
+    calibration: CalibrationService
+    calibration_report: ThresholdCalibrationService

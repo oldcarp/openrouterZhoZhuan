@@ -22,6 +22,7 @@ def test_fresh_database_migrates_and_records_version(tmp_path) -> None:
         "0004_wp1_operations_metrics",
         "0005_wp3_policies_scheduling",
         "0006_wp4_governance",
+        "0007_wp5_calibration",
     ]
     database.dispose()
 

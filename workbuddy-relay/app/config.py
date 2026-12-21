@@ -124,6 +124,40 @@ class Settings(BaseSettings):
     relay_governance_s3_lifecycle_rule_id: str = "openrouter-relay-archive-lifecycle"
     relay_governance_s3_path_style: bool = True
 
+    # WP-5 流量画像 / 容量 / 校准（对应旧 relay.traffic.* / relay.capacity.* / relay.calibration.*）
+    relay_context_recent_messages: int = Field(default=10, ge=1)
+    relay_traffic_window_days: int = Field(default=7, ge=1, le=90)
+    relay_traffic_cache_seconds: int = Field(default=30, ge=0)
+    relay_traffic_min_samples: int = Field(default=20, ge=1)
+    relay_traffic_latency_target_millis: int = Field(default=5_000, ge=1)
+    relay_capacity_target_tokens_per_request: int = Field(default=8_000, ge=1)
+    relay_capacity_max_recommended_concurrency: int = Field(default=8, ge=1)
+    relay_capacity_forecast_default_horizon_days: int = Field(default=7, ge=1)
+    relay_capacity_forecast_max_horizon_days: int = Field(default=30, ge=1)
+    relay_capacity_hourly_history_default_days: int = Field(default=7, ge=1)
+    relay_capacity_hourly_history_max_days: int = Field(default=30, ge=1)
+    relay_capacity_hourly_forecast_default_horizon_hours: int = Field(default=24, ge=1)
+    relay_capacity_hourly_forecast_max_horizon_hours: int = Field(default=168, ge=1)
+    relay_capacity_hourly_forecast_calibration_min_samples: int = Field(default=12, ge=2)
+    relay_capacity_hourly_forecast_max_z: float = Field(default=6.0, ge=1.0)
+    relay_calibration_experiment_enabled: bool = True
+    relay_calibration_experiment_evaluation_interval_seconds: int = Field(default=60, ge=1)
+    relay_calibration_experiment_initial_delay_seconds: int = Field(default=30, ge=0)
+    relay_calibration_experiment_default_duration_minutes: int = Field(default=60, ge=1)
+    relay_calibration_experiment_max_duration_minutes: int = Field(default=1_440, ge=1)
+    relay_calibration_experiment_default_canary_percent: int = Field(default=10, ge=1)
+    relay_calibration_experiment_max_canary_percent: int = Field(default=25, ge=1)
+    relay_calibration_experiment_max_plan_lead_days: int = Field(default=30, ge=0)
+    relay_calibration_experiment_default_min_samples: int = Field(default=100, ge=1)
+    relay_calibration_experiment_min_samples_floor: int = Field(default=5, ge=1)
+    relay_calibration_experiment_default_stop_on_active_alert: bool = True
+    relay_calibration_experiment_default_stop_when_min_samples_reached: bool = False
+    relay_calibration_experiment_max_failure_rate_increase: float = 0.05
+    relay_calibration_experiment_max_rate_limit_rate_increase: float = 0.03
+    relay_calibration_experiment_max_absolute_failure_rate: float = 0.20
+    relay_calibration_experiment_max_absolute_rate_limit_rate: float = 0.10
+    relay_calibration_experiment_max_latency_increase_ratio: float = 1.50
+
     business_timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False
     trusted_proxy_cidrs: str = ""

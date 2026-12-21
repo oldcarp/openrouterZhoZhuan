@@ -95,6 +95,6 @@ def explain(
     )
     candidates = [m for m in services.models.list_enabled() if m["modality"] == pool_value]
     explanation = scheduling.explain_models(
-        candidates, services.quota, key_id, context, services.rules
+        candidates, services.quota, key_id, context, services.rules, services.traffic
     )
     return scheduling.explain_response(explanation)

@@ -44,8 +44,8 @@ class ManagementAuditService:
             conn.execute(
                 MANAGEMENT_AUDIT.insert().values(
                     created_at=utc_now_ms(),
-                    actor_user_id=identity.user_id,
-                    actor_api_key_id=identity.api_key_id,
+                    actor_user_id=identity.user_id if identity is not None else None,
+                    actor_api_key_id=identity.api_key_id if identity is not None else None,
                     action=self._truncate(action, 64, "unknown"),
                     target_type=self._truncate(target_type, 32, "UNKNOWN"),
                     target_id=self._truncate(target_id, 128, None),

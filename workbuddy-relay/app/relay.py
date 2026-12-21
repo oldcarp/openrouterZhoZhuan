@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,8 @@ class PreparedRequest:
     candidates: list[dict[str, Any]]
     modality: str
     estimated_tokens: int
+    experiment_id: str | None = None
+    experiment_variant: str | None = None
 
 
 @dataclass
@@ -63,6 +66,8 @@ class RelayService:
         operations: Any | None = None,
         policies: Any | None = None,
         rules: Any | None = None,
+        traffic: Any | None = None,
+        calibration: Any | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -75,6 +80,8 @@ class RelayService:
         self.operations = operations
         self.policies = policies
         self.rules = rules
+        self.traffic = traffic
+        self.calibration = calibration
 
     def _op(self, metric: str) -> None:
         if self.operations is not None:
@@ -83,6 +90,117 @@ class RelayService:
     def _note_cooldown(self) -> None:
         self.metrics.model_rate_limit_cooldown.inc()
         self._op("cooldowns")
+
+    @staticmethod
+    def _elapsed_ms(started: float) -> int:
+        return max(0, int((time.perf_counter() - started) * 1000))
+
+    @staticmethod
+    def _request_type_for(payload: dict[str, Any]) -> str:
+        return scheduling.request_type_for(bool(payload.get("tools")), bool(payload.get("stream")))
+
+    @staticmethod
+    def _usage_counts(usage: Any) -> tuple[int, int, int]:
+        if not isinstance(usage, dict):
+            return 0, 0, 0
+        def safe(value: Any) -> int:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return 0
+            return max(0, int(value))
+        prompt = safe(usage.get("prompt_tokens"))
+        completion = safe(usage.get("completion_tokens"))
+        total = safe(usage.get("total_tokens"))
+        return prompt, completion, total
+
+    def _record_traffic(
+        self,
+        model: dict[str, Any],
+        prepared: PreparedRequest,
+        success: bool,
+        latency_ms: int,
+        error_code: str | None = None,
+        upstream_status: int | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        with_usage: bool = False,
+    ) -> None:
+        if self.traffic is None:
+            return
+        try:
+            from .traffic import estimated_cost_usd
+
+            cost = (
+                estimated_cost_usd(model, prompt_tokens, completion_tokens)
+                if with_usage
+                else 0.0
+            )
+            self.traffic.record_attempt(
+                str(model.get("id")),
+                success,
+                latency_ms,
+                error_code=error_code,
+                upstream_status=upstream_status,
+                pool=prepared.modality,
+                request_type=self._request_type_for(prepared.payload),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cost_usd=cost,
+                with_usage=with_usage,
+            )
+        except Exception:
+            logger.debug("failed to record model traffic", exc_info=True)
+
+    def _record_traffic_usage(
+        self,
+        model: dict[str, Any],
+        prepared: PreparedRequest,
+        usage: Any,
+        fallback_total_tokens: int,
+    ) -> None:
+        if self.traffic is None:
+            return
+        try:
+            from .traffic import estimated_cost_usd
+
+            prompt, completion, usage_total = self._usage_counts(usage)
+            total = usage_total if usage_total > 0 else max(0, int(fallback_total_tokens or 0))
+            if prompt <= 0 and completion <= 0 and total <= 0:
+                return
+            self.traffic.record_usage(
+                str(model.get("id")),
+                prepared.modality,
+                self._request_type_for(prepared.payload),
+                prompt,
+                completion,
+                total,
+                estimated_cost_usd(model, prompt, completion),
+            )
+        except Exception:
+            logger.debug("failed to record stream usage traffic", exc_info=True)
+
+    def _record_calibration(
+        self,
+        prepared: PreparedRequest,
+        success: bool,
+        latency_ms: int,
+        error_code: str | None = None,
+        upstream_status: int | None = None,
+    ) -> None:
+        if self.calibration is None or not prepared.experiment_id:
+            return
+        try:
+            self.calibration.record_attempt(
+                prepared.experiment_id,
+                prepared.experiment_variant,
+                success,
+                latency_ms,
+                error_code,
+                upstream_status,
+            )
+        except Exception:
+            logger.debug("failed to record calibration attempt", exc_info=True)
 
     async def chat_non_stream(self, payload: dict[str, Any], identity: Identity) -> dict[str, Any]:
         try:
@@ -93,10 +211,12 @@ class RelayService:
                 attempts.append(model)
                 rate_limit_retries = 0
                 while True:
+                    started = time.perf_counter()
                     try:
                         response = await self._chat_via_gate(
                             model["id"], prepared.outbound_payload
                         )
+                        latency_ms = self._elapsed_ms(started)
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
@@ -111,10 +231,30 @@ class RelayService:
                             identity,
                             switched=len(attempts) > 1,
                         )
+                        raw_usage = response.get("usage")
+                        usage = raw_usage if isinstance(raw_usage, dict) else {}
+                        prompt_tokens, completion_tokens, usage_total = self._usage_counts(usage)
+                        total_tokens = (
+                            usage_total if usage_total > 0 else prompt_tokens + completion_tokens
+                        )
+                        self._record_traffic(
+                            model, prepared, True, latency_ms,
+                            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                            total_tokens=total_tokens, with_usage=True,
+                        )
+                        self._record_calibration(prepared, True, latency_ms)
                         self.metrics.chat_requests.labels(result="true").inc()
                         self._op("chat_requests")
                         return result
                     except UpstreamError as exc:
+                        latency_ms = self._elapsed_ms(started)
+                        self._record_traffic(
+                            model, prepared, False, latency_ms,
+                            error_code=exc.code, upstream_status=exc.status_code,
+                        )
+                        self._record_calibration(
+                            prepared, False, latency_ms, exc.code, exc.status_code
+                        )
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="false"
                         ).inc()
@@ -164,6 +304,7 @@ class RelayService:
                 while True:
                     stream: UpstreamStream | None = None
                     gate_lease: GateLease | None = None
+                    started = time.perf_counter()
                     try:
                         gate_lease = await self.upstream_gate.acquire()
                         stream = await self.provider.start_stream(
@@ -174,6 +315,7 @@ class RelayService:
                         if first_data is None or first_data == "[DONE]":
                             await stream.aclose()
                             raise UpstreamError(502, "upstream_error", "上游未返回有效流式数据")
+                        latency_ms = self._elapsed_ms(started)
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
@@ -181,6 +323,8 @@ class RelayService:
                         self.models.clear_rate_limit(model["id"])
                         if len(attempts) > 1 and last_error is not None:
                             self._record_switch(attempts[0], model, prepared, identity, last_error)
+                        self._record_traffic(model, prepared, True, latency_ms)
+                        self._record_calibration(prepared, True, latency_ms)
                         return StreamResult(
                             prepared=prepared,
                             identity=identity,
@@ -192,10 +336,18 @@ class RelayService:
                             gate_lease=gate_lease,
                         )
                     except UpstreamError as exc:
+                        failure_latency = self._elapsed_ms(started)
                         if stream is not None:
                             await stream.aclose()
                         if gate_lease is not None:
                             await gate_lease.aclose()
+                        self._record_traffic(
+                            model, prepared, False, failure_latency,
+                            error_code=exc.code, upstream_status=exc.status_code,
+                        )
+                        self._record_calibration(
+                            prepared, False, failure_latency, exc.code, exc.status_code
+                        )
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="false"
                         ).inc()
@@ -250,6 +402,7 @@ class RelayService:
         quota_limit: int | None = None
         completed = False
         quota_announced = False
+        usage_recorded = False
 
         def x_relay() -> dict[str, Any]:
             value: dict[str, Any] = {
@@ -287,6 +440,9 @@ class RelayService:
                         total_tokens = self._usage_total_tokens(
                             usage, prepared, "".join(content_parts)
                         )
+                        if not usage_recorded:
+                            usage_recorded = True
+                            self._record_traffic_usage(result.model, prepared, usage, total_tokens)
                         quota_used, quota_limit = self.quota.record(
                             identity.api_key_id, result.model["id"], total_tokens
                         )
@@ -394,6 +550,18 @@ class RelayService:
             key: value for key, value in payload.items() if key not in INTERNAL_FIELDS
         }
         outbound_payload["messages"] = outbound_messages
+        experiment_id: str | None = None
+        experiment_variant: str | None = None
+        if self.calibration is not None and identity is not None:
+            assignment = self.calibration.assign(
+                identity.api_key_id,
+                modality,
+                scheduling.request_type_for(
+                    bool(payload.get("tools")), bool(payload.get("stream"))
+                ),
+            )
+            if assignment:
+                experiment_id, experiment_variant = assignment
         return PreparedRequest(
             payload=payload,
             outbound_payload=outbound_payload,
@@ -401,6 +569,8 @@ class RelayService:
             candidates=candidates,
             modality=modality,
             estimated_tokens=estimated,
+            experiment_id=experiment_id,
+            experiment_variant=experiment_variant,
         )
 
     def _resolve_candidates(
@@ -455,7 +625,7 @@ class RelayService:
             max_output_tokens=max_tokens,
         )
         explanation = scheduling.explain_models(
-            candidates, self.quota, identity.api_key_id, context, self.rules
+            candidates, self.quota, identity.api_key_id, context, self.rules, self.traffic
         )
         selected_id = explanation["selected_model"]
         if selected_id is None:

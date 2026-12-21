@@ -13,6 +13,8 @@ from .api import (
     admin,
     admin_audit,
     admin_backup,
+    admin_calibration,
+    admin_capacity,
     admin_governance,
     admin_operations,
     admin_policies,
@@ -28,6 +30,8 @@ from .api import (
 from .api import compat as compat_api
 from .audit import ManagementAuditService
 from .auth import AuthService
+from .calibration import CalibrationService, ThresholdCalibrationService
+from .capacity import CapacityService
 from .config import Settings
 from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
@@ -46,6 +50,7 @@ from .relay import RelayService
 from .scheduling import SchedulingRuleService
 from .services import Services
 from .sessions import SessionService
+from .traffic import TrafficService
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +88,27 @@ def create_app(
     )
     audit_service = ManagementAuditService(database)
     rate_limiter = RateLimiter(database, settings, metrics, operations=operations_service)
-    governance_service = GovernanceService(database, settings, locks=locks)
+    traffic_service = TrafficService(database, settings)
+    capacity_service = CapacityService(database, settings, traffic_service, rule_service)
+    calibration_service = CalibrationService(
+        database,
+        settings,
+        rule_service,
+        alerts=alert_evaluator,
+        locks=locks,
+        audit=audit_service,
+    )
+    calibration_report_service = ThresholdCalibrationService(
+        settings,
+        capacity_service,
+        operations_service,
+        alert_evaluator,
+        None,  # wired after governance is constructed
+    )
+    governance_service = GovernanceService(
+        database, settings, locks=locks, capacity=capacity_service
+    )
+    calibration_report_service.governance = governance_service
     snapshot_service = SnapshotArchiveService(database, settings, governance_service)
     session_service = SessionService(database, settings)
     maintenance_service = MaintenanceService(
@@ -105,6 +130,8 @@ def create_app(
         operations=operations_service,
         policies=policy_service,
         rules=rule_service,
+        traffic=traffic_service,
+        calibration=calibration_service,
     )
     services = Services(
         settings=settings,
@@ -127,6 +154,10 @@ def create_app(
         rules=rule_service,
         governance=governance_service,
         snapshots=snapshot_service,
+        traffic=traffic_service,
+        capacity=capacity_service,
+        calibration=calibration_service,
+        calibration_report=calibration_report_service,
     )
 
     @asynccontextmanager
@@ -150,6 +181,8 @@ def create_app(
             if settings.relay_alert_enabled:
                 background_tasks.append(asyncio.create_task(_alert_loop(services)))
             background_tasks.append(asyncio.create_task(_operations_flush_loop(services)))
+            if settings.relay_calibration_experiment_enabled:
+                background_tasks.append(asyncio.create_task(_calibration_loop(services)))
         try:
             yield
         finally:
@@ -185,6 +218,8 @@ def create_app(
     app.include_router(admin_policies.router)
     app.include_router(admin_scheduling.router)
     app.include_router(admin_governance.router)
+    app.include_router(admin_capacity.router)
+    app.include_router(admin_calibration.router)
     app.include_router(compat_api.router)
     return app
 
@@ -236,3 +271,15 @@ async def _operations_flush_loop(services: Services) -> None:
             services.operations.flush()
         except Exception:
             logger.exception("scheduled operational metrics flush failed")
+
+
+async def _calibration_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_calibration_experiment_initial_delay_seconds)
+    while True:
+        try:
+            services.calibration.run_scheduled()
+        except Exception:
+            logger.exception("scheduled calibration evaluation failed")
+        await asyncio.sleep(
+            services.settings.relay_calibration_experiment_evaluation_interval_seconds
+        )

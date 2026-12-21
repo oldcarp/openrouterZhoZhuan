@@ -370,7 +370,11 @@ def build_context(
 
 
 def rule_score(
-    name: str, model: dict[str, Any], context: SchedulingContext, used_today: int
+    name: str,
+    model: dict[str, Any],
+    context: SchedulingContext,
+    used_today: int,
+    traffic: Any | None = None,
 ) -> float:
     if name == "quota_usage":
         weighted_used = max(0, used_today) * max(0.1, context.request_weight)
@@ -401,8 +405,13 @@ def rule_score(
         cost_out = max(0.0, float(output_cost)) if output_cost is not None else 0.0
         return _clamp((cost_in + cost_out) * 1_000_000.0 / 10.0)
     if name == "traffic_performance":
-        # WP-5 流量画像接入前对应旧 ModelTrafficProfileProvider.NONE：固定 0.5
-        return 0.5
+        if traffic is None:
+            return 0.5
+        return float(
+            traffic.traffic_score_for(
+                str(model.get("id")), context.pool, context.request_type
+            )
+        )
     if name == "request_type":
         if context.request_type == REQUEST_TOOL_CALL:
             return 0.0 if model.get("tools") is True else 1.0
@@ -415,11 +424,12 @@ def _score_rules(
     context: SchedulingContext,
     used_today: int,
     rule_service: SchedulingRuleService,
+    traffic: Any | None = None,
 ) -> list[dict[str, Any]]:
     evaluations: list[dict[str, Any]] = []
     for name, default_weight in RULE_DEFINITIONS:
         resolved = rule_service.resolve(name, default_weight, context)
-        raw_score = rule_score(name, model, context, used_today)
+        raw_score = rule_score(name, model, context, used_today, traffic)
         clamped = _clamp(raw_score) if math.isfinite(raw_score) else 1.0
         effective = (
             max(0.0, float(resolved["effectiveWeight"]))
@@ -448,6 +458,7 @@ def explain_models(
     api_key_id: str,
     context: SchedulingContext,
     rule_service: SchedulingRuleService,
+    traffic: Any | None = None,
 ) -> dict[str, Any]:
     """对应旧 QuotaHealthSchedulerStrategy.explain：逐候选给出排除原因与七条规则评分。"""
     now_ms = utc_now_ms()
@@ -491,7 +502,7 @@ def explain_models(
             )
             continue
         used_today = int(quota_service.used_for_model(api_key_id, model_id))
-        rules = _score_rules(model, context, used_today, rule_service)
+        rules = _score_rules(model, context, used_today, rule_service, traffic)
         total_score = sum(float(rule["contribution"]) for rule in rules)
         evaluations.append(
             {
