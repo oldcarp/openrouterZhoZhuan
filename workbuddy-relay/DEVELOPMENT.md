@@ -214,6 +214,12 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.21 第二十一轮：首页分享/接入说明与文档同步（2026-12-21 晚）
+
+- 首页 `app/api/home.py` 更新：curl 示例补 `?sharecode=<分享码>`；新增「分享与接入须知（必读）」：完整分享链接要求、缺少分享码 403「链接不完整」说明、`/v1/auth/register?sharecode=` 取 Key 示例、WorkBuddy 自定义模型 URL `.../v1?key=<你的Key>&sharecode=<分享码>`、`scripts/configure_client_model.py` 用法、通用 API 客户端要求；仍仅占位符、不展示真实 Key/分享码，CSP 保持 `default-src 'none'`。
+- 测试 `test_home_page.py` 更新断言（占位符、注册/客户端说明存在、真实 token 不泄露）；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+- 文档同步：`README.md`、仓库根 `README.md`/`AGENTS.md`、测试报告 §29。
+
 ### 3.1.20 第二十轮：客户端多设备配置脚本（2026-12-21 晚）
 
 - 背景：平台分享域名无 `sharecode` 直接 403「链接不完整」；此前只手工修了本机 `models.json`，其他设备仍用旧 URL 复现同样错误。

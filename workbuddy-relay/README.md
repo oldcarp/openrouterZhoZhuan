@@ -89,9 +89,15 @@ python scripts/configure_client_model.py
 - 已有「中转 · Auto」或中转地址模型会被更新，否则自动新增完整条目；原文件备份到同目录 `backups/models.json.bak-时间戳`；
 - 写入后必须**完全退出 WorkBuddy（含托盘）**再重新打开；若某设备仍报 403，检查其 URL 是否同时带 `key` 与 `sharecode`。
 
+分享与外部使用：
+
+- 分享给他人必须发送完整分享链接（`https://<应用域名>/?sharecode=<分享码>`），不要只发域名；否则平台边缘直接返回 403「链接不完整」。
+- 浏览器打开完整链接后根路径首页已内置操作说明：如何注册获取 API Key、curl 调用示例（均带 `?sharecode=<分享码>`）、WorkBuddy 自定义模型 URL（`/v1?key=<Key>&sharecode=<分享码>`）、本配置脚本用法；页面只显示占位符，不含任何真实 Key/分享码。
+- curl、SDK、脚本等非浏览器调用每次都要在接口 URL 带 `?sharecode=<分享码>`（浏览器可通过分享链接获得的平台 Cookie，命令行不行）；Key 用 `x-relay-api-key` 头或 `?key=`。
+
 ## 已实现入口
 
-- `GET /`（根路径友好导航首页：服务状态、Swagger/OpenAPI、鉴权说明、常用端点与 curl 示例，CSP `default-src 'none'`）
+- `GET /`（根路径友好导航首页：服务状态、Swagger/OpenAPI、鉴权说明、分享/接入须知、注册取 Key 示例、带 `sharecode` 的 curl 与 WorkBuddy 自定义模型 URL 说明、常用端点，CSP `default-src 'none'`）
 - `GET /healthz`
 - `GET /actuator/health|info|prometheus`
 - `POST /v1/auth/register|login|password`

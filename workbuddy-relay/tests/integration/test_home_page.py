@@ -17,8 +17,13 @@ def test_home_page_is_friendly_and_hides_secrets(client_factory) -> None:
     assert "x-relay-api-key" in body
     assert "Authorization" in body
     assert "YOUR_API_KEY" in body
+    assert "sharecode=&lt;分享码&gt;" in body
+    assert "key=&lt;你的Key&gt;&amp;sharecode=&lt;分享码&gt;" in body
+    assert "/v1/auth/register?sharecode=" in body
+    assert "configure_client_model.py" in body
+    assert "链接不完整" in body
     assert token not in body
-    assert "sharecode=" not in body
+    # 页面只展示占位符，不泄露任何真实分享码/Key
     docs = client.get("/docs")
     assert docs.status_code == 200
     assert "swagger" in docs.text.lower()

@@ -163,19 +163,49 @@ footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 0 2
     <div class="card">
       <h2>鉴权方式</h2>
       <p>WorkBuddy 平台域名下请使用 <code>x-relay-api-key</code> 请求头
-      （平台网关会处理 Authorization）；本地或自托管环境也可使用
+      （平台网关会处理 Authorization）；无法自定义请求头时可用查询参数
+      <code>?key=&lt;Key&gt;</code>；本地或自托管环境也可使用
       <code>Authorization: Bearer &lt;Key&gt;</code>。</p>
       <pre><code>curl -H "x-relay-api-key: &lt;YOUR_API_KEY&gt;" \\
-  https://&lt;当前域名&gt;/v1/models</code></pre>
+  "https://&lt;当前域名&gt;/v1/models?sharecode=&lt;分享码&gt;"</code></pre>
     </div>
     <div class="card">
       <h2>聊天调用示例</h2>
-      <p>支持非流式 JSON 与 SSE 流式输出，自动选择可用模型并记录额度与切换审计。</p>
+      <p>支持非流式 JSON 与 SSE 流式输出，自动选择可用模型并记录额度与切换审计。
+      API 请求必须带 <code>sharecode</code>。</p>
       <pre><code>curl -H "x-relay-api-key: &lt;YOUR_API_KEY&gt;" \\
   -H "Content-Type: application/json" \\
   -d '{{"model":"auto","messages":[{{"role":"user","content":"你好"}}]}}' \\
-  https://&lt;当前域名&gt;/v1/chat/completions</code></pre>
+  "https://&lt;当前域名&gt;/v1/chat/completions?sharecode=&lt;分享码&gt;"</code></pre>
     </div>
+  </div>
+
+  <div class="section card">
+    <h2>分享与接入须知（必读）</h2>
+    <div class="note">
+      分享给他人时请发送带 <code>sharecode</code> 的完整分享链接（形如
+      <code>https://&lt;当前域名&gt;/?sharecode=&lt;分享码&gt;</code>），不要只发域名；
+      缺少分享码时平台会直接返回 403「链接不完整」，请求不会到达本服务。
+      浏览器打开完整链接后可直接访问本页；<b>curl、SDK、WorkBuddy 自定义模型等 API 请求</b>
+      必须在每个请求 URL 中带上 <code>sharecode=&lt;分享码&gt;</code>。
+    </div>
+    <h2>1. 获取 API Key（可选）</h2>
+    <p>可向分享者索取中转 Key，或自行注册获取（响应中的
+    <code>apiKey</code> 即 Key，请妥善保管）：</p>
+    <pre><code>curl -X POST "https://&lt;当前域名&gt;/v1/auth/register?sharecode=&lt;分享码&gt;" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"username":"your_name","email":"you@example.com","password":"至少8位密码"}}'</code></pre>
+    <h2>2. WorkBuddy 客户端自定义模型</h2>
+    <p>模型 URL 必须同时包含 <code>key</code> 与 <code>sharecode</code>，
+    <code>apiKey</code> 填同一个 Key：</p>
+    <pre><code>https://&lt;当前域名&gt;/v1?key=&lt;你的Key&gt;&amp;sharecode=&lt;分享码&gt;</code></pre>
+    <p>项目内 <code>scripts/configure_client_model.py</code> 可一键写入
+    <code>models.json</code> 并自动备份（不打印密钥）；修改后请完全退出 WorkBuddy
+    （含托盘）再重新打开。</p>
+    <h2>3. 其他 API 客户端</h2>
+    <p>把 <code>?sharecode=&lt;分享码&gt;</code> 加到每个接口 URL 上，并使用
+    <code>x-relay-api-key</code> 或 <code>?key=</code> 传入 Key；浏览器已通过分享链接获得平台会话，
+    但命令行/脚本每次仍需显式携带 <code>sharecode</code>。</p>
   </div>
 
   <div class="section card">

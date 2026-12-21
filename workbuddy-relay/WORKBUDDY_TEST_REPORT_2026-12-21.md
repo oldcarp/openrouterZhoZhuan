@@ -644,3 +644,9 @@
 - 背景：平台分享域名缺少 `sharecode` 时边缘直接 403「链接不完整」，且该 gate 无法由应用代码绕过；此前仅修复了本机 `models.json`，其他设备使用旧 URL 会复现相同错误。
 - 方案一落地：新增 `scripts/configure_client_model.py`（仅 Python 标准库），将 `key` 与 `sharecode` 同时写入自定义模型 URL；支持 `--monitor-dir` 读取 `share.txt`/`workbuddy_client_creds.json`，或 `--share-link` + 环境变量/文件/交互不回显方式提供 Key；自动匹配/新增模型条目（默认 `wb-relay-auto` / 「中转 · Auto」），写前备份至 `backups/models.json.bak-时间戳`，原子替换，输出脱敏 URL 且不打印 Key/sharecode；支持 `--dry-run`。
 - 测试：`tests/integration/test_client_config_script.py` 2 项；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过。
+
+## 29. 首页分享/接入说明与文档同步（2026-12-21 晚）
+
+- 背景：分享链接被他人打开后，首页原有 curl 示例缺少 `sharecode`，API 请求会被平台边缘 403「链接不完整」；且未说明如何获取 Key、WorkBuddy 自定义模型 URL 需同时带 `key` 与 `sharecode`。
+- 改动：`app/api/home.py` 的 curl 示例统一追加 `?sharecode=<分享码>`；新增「分享与接入须知（必读）」区块（完整分享链接、403 原因、`/v1/auth/register?sharecode=` 取 Key、WorkBuddy 模型 URL `.../v1?key=<你的Key>&sharecode=<分享码>`、配置脚本、其他 API 客户端说明）；页面仍仅占位符、无真实凭据，CSP 不变。
+- 测试：`test_home_page.py` 更新断言；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过；文档同步更新 `README.md`、仓库根 `README.md`/`AGENTS.md` 及本报告。
