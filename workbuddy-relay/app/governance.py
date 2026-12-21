@@ -54,72 +54,219 @@ class DatasetDef:
 
 DATASETS: tuple[DatasetDef, ...] = (
     DatasetDef(
-        "audit", "management_audit", "created_at", False,
+        "audit",
+        "management_audit",
+        "created_at",
+        False,
         "relay_governance_audit_retention_days",
-        ("id", "actor_user_id", "actor_api_key_id", "action", "target_type", "target_id",
-         "detail_json", "created_at"),
+        (
+            "id",
+            "actor_user_id",
+            "actor_api_key_id",
+            "action",
+            "target_type",
+            "target_id",
+            "detail_json",
+            "created_at",
+        ),
     ),
     DatasetDef(
-        "switch", "model_switches", "switch_time", False,
+        "switch",
+        "model_switches",
+        "switch_time",
+        False,
         "relay_governance_switch_retention_days",
-        ("id", "switch_time", "session_id", "from_model", "to_model", "reason", "status",
-         "user_id", "api_key_id", "upstream_status", "error_type", "error_message",
-         "backoff_millis", "retry_count"),
+        (
+            "id",
+            "switch_time",
+            "session_id",
+            "from_model",
+            "to_model",
+            "reason",
+            "status",
+            "user_id",
+            "api_key_id",
+            "upstream_status",
+            "error_type",
+            "error_message",
+            "backoff_millis",
+            "retry_count",
+        ),
     ),
     DatasetDef(
-        "traffic", "model_traffic_daily", "date", True,
+        "traffic",
+        "model_traffic_daily",
+        "date",
+        True,
         "relay_governance_traffic_retention_days",
-        ("id", "model_id", "date", "attempts", "successes", "failures", "rate_limited",
-         "region_blocked", "timeouts", "total_latency_millis", "max_latency_millis",
-         "last_updated_at"),
+        (
+            "id",
+            "model_id",
+            "date",
+            "attempts",
+            "successes",
+            "failures",
+            "rate_limited",
+            "region_blocked",
+            "timeouts",
+            "total_latency_millis",
+            "max_latency_millis",
+            "last_updated_at",
+        ),
     ),
     DatasetDef(
-        "traffic_breakdown", "model_traffic_breakdown_daily", "date", True,
+        "traffic_breakdown",
+        "model_traffic_breakdown_daily",
+        "date",
+        True,
         "relay_governance_traffic_breakdown_retention_days",
-        ("id", "model_id", "pool", "request_type", "date", "attempts", "successes", "failures",
-         "rate_limited", "region_blocked", "timeouts", "total_latency_millis",
-         "max_latency_millis", "last_updated_at"),
+        (
+            "id",
+            "model_id",
+            "pool",
+            "request_type",
+            "date",
+            "attempts",
+            "successes",
+            "failures",
+            "rate_limited",
+            "region_blocked",
+            "timeouts",
+            "total_latency_millis",
+            "max_latency_millis",
+            "last_updated_at",
+        ),
     ),
     DatasetDef(
-        "traffic_hourly", "model_traffic_hourly", "hour_start", False,
+        "traffic_hourly",
+        "model_traffic_hourly",
+        "hour_start",
+        False,
         "relay_governance_traffic_hourly_retention_days",
-        ("id", "model_id", "pool", "request_type", "hour_start", "attempts", "successes",
-         "failures", "rate_limited", "region_blocked", "timeouts", "total_latency_millis",
-         "max_latency_millis", "prompt_tokens", "completion_tokens", "total_tokens",
-         "usage_samples", "total_cost_usd", "latency_le_100", "latency_le_250", "latency_le_500",
-         "latency_le_1000", "latency_le_2000", "latency_le_5000", "latency_le_10000",
-         "latency_le_30000", "latency_le_60000", "latency_gt_60000", "last_updated_at"),
+        (
+            "id",
+            "model_id",
+            "pool",
+            "request_type",
+            "hour_start",
+            "attempts",
+            "successes",
+            "failures",
+            "rate_limited",
+            "region_blocked",
+            "timeouts",
+            "total_latency_millis",
+            "max_latency_millis",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "usage_samples",
+            "total_cost_usd",
+            "latency_le_100",
+            "latency_le_250",
+            "latency_le_500",
+            "latency_le_1000",
+            "latency_le_2000",
+            "latency_le_5000",
+            "latency_le_10000",
+            "latency_le_30000",
+            "latency_le_60000",
+            "latency_gt_60000",
+            "last_updated_at",
+        ),
     ),
     DatasetDef(
-        "quota", "api_key_quotas", "date", True, "relay_governance_quota_retention_days",
-        ("id", "api_key_id", "model_id", "date", "used_tokens", "token_limit",
-         "request_window_used", "request_window_limit"),
+        "quota",
+        "api_key_quotas",
+        "date",
+        True,
+        "relay_governance_quota_retention_days",
+        (
+            "id",
+            "api_key_id",
+            "model_id",
+            "date",
+            "used_tokens",
+            "token_limit",
+            "request_window_used",
+            "request_window_limit",
+        ),
     ),
     DatasetDef(
-        "operations_event", "operational_events", "occurred_at", False,
+        "operations_event",
+        "operational_events",
+        "occurred_at",
+        False,
         "relay_governance_operation_event_retention_days",
         ("id", "event_type", "status", "source", "details_json", "occurred_at", "recorded_at"),
     ),
     DatasetDef(
-        "operations_metrics", "operational_metrics_daily", "date", True,
+        "operations_metrics",
+        "operational_metrics_daily",
+        "date",
+        True,
         "relay_governance_operation_metrics_retention_days",
-        ("id", "date", "entry_requests", "rate_limited", "queue_rejected", "chat_requests",
-         "chat_failures", "upstream_attempts", "upstream_failures", "switches", "cooldowns",
-         "backoffs", "last_updated_at"),
+        (
+            "id",
+            "date",
+            "entry_requests",
+            "rate_limited",
+            "queue_rejected",
+            "chat_requests",
+            "chat_failures",
+            "upstream_attempts",
+            "upstream_failures",
+            "switches",
+            "cooldowns",
+            "backoffs",
+            "last_updated_at",
+        ),
     ),
     DatasetDef(
-        "archived_session", "archived_sessions", "archived_at", False,
+        "archived_session",
+        "archived_sessions",
+        "archived_at",
+        False,
         "relay_governance_archived_session_retention_days",
-        ("id", "user_id", "api_key_id", "title", "current_model", "messages_json",
-         "message_count", "created_at", "updated_at", "expires_at", "archived_at"),
+        (
+            "id",
+            "user_id",
+            "api_key_id",
+            "title",
+            "current_model",
+            "messages_json",
+            "message_count",
+            "created_at",
+            "updated_at",
+            "expires_at",
+            "archived_at",
+        ),
     ),
     DatasetDef(
-        "governance_snapshot", "governance_report_snapshots", "generated_at", False,
+        "governance_snapshot",
+        "governance_report_snapshots",
+        "generated_at",
+        False,
         "relay_governance_snapshot_retention_days",
-        ("id", "generated_at", "trigger_type", "window_days", "horizon_days", "hourly_days",
-         "hourly_horizon_hours", "dataset_count", "total_rows", "eligible_rows", "archive_status",
-         "archive_target", "archive_location", "archive_error", "payload_hash",
-         "payload_size_bytes", "created_at"),
+        (
+            "id",
+            "generated_at",
+            "trigger_type",
+            "window_days",
+            "horizon_days",
+            "hourly_days",
+            "hourly_horizon_hours",
+            "dataset_count",
+            "total_rows",
+            "eligible_rows",
+            "archive_status",
+            "archive_target",
+            "archive_location",
+            "archive_error",
+            "payload_hash",
+            "payload_size_bytes",
+            "created_at",
+        ),
     ),
 )
 DATASET_MAP = {dataset.dataset: dataset for dataset in DATASETS}
@@ -184,17 +331,30 @@ class GovernanceService:
             return None
         if isinstance(value, bool):
             return value
-        if isinstance(value, int) and not dataset.date_only and dataset.time_column in (
-            "created_at", "switch_time", "hour_start", "occurred_at", "recorded_at",
-            "archived_at", "generated_at", "updated_at",
+        if (
+            isinstance(value, int)
+            and not dataset.date_only
+            and dataset.time_column
+            in (
+                "created_at",
+                "switch_time",
+                "hour_start",
+                "occurred_at",
+                "recorded_at",
+                "archived_at",
+                "generated_at",
+                "updated_at",
+            )
         ):
             return None  # timestamp formatting is handled by caller
         return value
 
     def _format_ts(self, epoch_ms: int) -> str:
-        return datetime.fromtimestamp(epoch_ms / 1000, tz=self._tz()).replace(
-            tzinfo=None
-        ).isoformat(timespec="seconds")
+        return (
+            datetime.fromtimestamp(epoch_ms / 1000, tz=self._tz())
+            .replace(tzinfo=None)
+            .isoformat(timespec="seconds")
+        )
 
     # ------------------------------------------------------------------- report
     def _snapshot(self, dataset: DatasetDef, now: datetime) -> dict[str, Any]:
@@ -322,10 +482,7 @@ class GovernanceService:
     def _count_eligible(self, dataset: DatasetDef, cutoff: Any) -> int:
         with self.database.engine.connect() as conn:
             value = conn.execute(
-                text(
-                    f"SELECT COUNT(*) FROM {dataset.table} "
-                    f"WHERE {dataset.time_column} < :cutoff"
-                ),
+                text(f"SELECT COUNT(*) FROM {dataset.table} WHERE {dataset.time_column} < :cutoff"),
                 {"cutoff": cutoff},
             ).scalar_one()
         return int(value or 0)
@@ -340,6 +497,25 @@ class GovernanceService:
                 {"cutoff": cutoff, "batch_size": batch_size},
             )
         return max(0, int(result.rowcount or 0))
+
+    def scheduled_cleanup(self) -> dict[str, Any] | None:
+        if not self.settings.relay_governance_enabled:
+            return None
+        if self.locks is None:
+            return self._execute_cleanup(False)
+        lease = self.locks.try_acquire("data-governance-cleanup", 60_000)
+        if lease is None:
+            return None
+        try:
+            return self._execute_cleanup(False)
+        finally:
+            with self.database.engine.begin() as conn:
+                conn.execute(
+                    delete(RELAY_LOCKS).where(
+                        RELAY_LOCKS.c.lock_key == lease.lock_key,
+                        RELAY_LOCKS.c.owner_id == lease.owner_id,
+                    )
+                )
 
     def cleanup(self, dry_run: bool = True) -> dict[str, Any]:
         if not dry_run and self.locks is not None:
@@ -414,7 +590,11 @@ class GovernanceService:
                 logger.info(
                     "数据治理清理完成: dataset=%s retentionDays=%s deleted=%s "
                     "batches=%s truncated=%s",
-                    dataset.dataset, retention, deleted, batches, truncated,
+                    dataset.dataset,
+                    retention,
+                    deleted,
+                    batches,
+                    truncated,
                 )
             results.append(
                 {
@@ -449,19 +629,26 @@ class GovernanceService:
         cursor = previous_start
         while cursor <= today:
             buckets[cursor.isoformat()] = {
-                "auditCount": 0, "switchCount": 0, "trafficAttempts": 0,
-                "trafficFailures": 0, "trafficRateLimited": 0, "trafficTokens": 0,
-                "quotaRequests": 0, "operationalRequests": 0, "operationalFailures": 0,
-                "operationalQueueRejected": 0, "operationalSwitches": 0, "eventTotal": 0,
-                "eventFailed": 0, "archivedCount": 0,
+                "auditCount": 0,
+                "switchCount": 0,
+                "trafficAttempts": 0,
+                "trafficFailures": 0,
+                "trafficRateLimited": 0,
+                "trafficTokens": 0,
+                "quotaRequests": 0,
+                "operationalRequests": 0,
+                "operationalFailures": 0,
+                "operationalQueueRejected": 0,
+                "operationalSwitches": 0,
+                "eventTotal": 0,
+                "eventFailed": 0,
+                "archivedCount": 0,
             }
             cursor += timedelta(days=1)
         tz = self._tz()
         start_ts = int(datetime.combine(start, datetime.min.time(), tzinfo=tz).timestamp() * 1000)
         end_day = today + timedelta(days=1)
-        end_ts = int(
-            datetime.combine(end_day, datetime.min.time(), tzinfo=tz).timestamp() * 1000
-        )
+        end_ts = int(datetime.combine(end_day, datetime.min.time(), tzinfo=tz).timestamp() * 1000)
 
         def day_of(epoch_ms: Any) -> str:
             return datetime.fromtimestamp(int(epoch_ms) / 1000, tz=self._tz()).date().isoformat()
@@ -565,8 +752,14 @@ class GovernanceService:
 
         comparisons = []
         for metric in (
-            "auditCount", "switchCount", "trafficAttempts", "trafficFailures",
-            "trafficTokens", "operationalRequests", "operationalFailures", "eventTotal",
+            "auditCount",
+            "switchCount",
+            "trafficAttempts",
+            "trafficFailures",
+            "trafficTokens",
+            "operationalRequests",
+            "operationalFailures",
+            "eventTotal",
             "archivedCount",
         ):
             cur = total(current_points, metric)
@@ -657,8 +850,12 @@ class GovernanceService:
             raise ApiError.bad_request(f"{field} 必须为 ISO-8601 日期") from exc
 
     def export(
-        self, raw_dataset: str, from_raw: str | None, to_raw: str | None,
-        limit: int | None, raw_format: str,
+        self,
+        raw_dataset: str,
+        from_raw: str | None,
+        to_raw: str | None,
+        limit: int | None,
+        raw_format: str,
     ) -> tuple[int, bytes, str]:
         to_date = self._parse_date(to_raw, self._now_local().date(), "to")
         from_date = self._parse_date(from_raw, to_date - timedelta(days=29), "from")
@@ -693,8 +890,15 @@ class GovernanceService:
                 {"start": start_value, "end": end_value, "limit": export_limit},
             ).all()
         ts_columns = {
-            "created_at", "switch_time", "hour_start", "occurred_at", "recorded_at",
-            "archived_at", "generated_at", "updated_at", "last_updated_at",
+            "created_at",
+            "switch_time",
+            "hour_start",
+            "occurred_at",
+            "recorded_at",
+            "archived_at",
+            "generated_at",
+            "updated_at",
+            "last_updated_at",
         }
 
         def format_value(column: str, value: Any) -> Any:
@@ -775,17 +979,13 @@ def _signed_s3_request(
     )
     scope = f"{day}/{region}/s3/aws4_request"
     string_to_sign = (
-        "AWS4-HMAC-SHA256\n"
-        f"{amz_date}\n{scope}\n"
-        f"{_sha256_hex(canonical_request.encode('utf-8'))}"
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{_sha256_hex(canonical_request.encode('utf-8'))}"
     )
     k_date = _hmac_sha256(("AWS4" + secret_key).encode("utf-8"), day)
     k_region = _hmac_sha256(k_date, region)
     k_service = _hmac_sha256(k_region, "s3")
     k_signing = _hmac_sha256(k_service, "aws4_request")
-    signature = hmac.new(
-        k_signing, string_to_sign.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
     authorization = (
         f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
         f"SignedHeaders={signed_headers}, Signature={signature}"
@@ -908,8 +1108,14 @@ class SnapshotArchiveService:
         mode = self._archive_mode()
         if not mode or mode == "none":
             return {
-                "status": "DISABLED", "target": "NONE", "location": None, "error": None,
-                "objectKey": None, "bucket": None, "checksumSha256": None, "sizeBytes": 0,
+                "status": "DISABLED",
+                "target": "NONE",
+                "location": None,
+                "error": None,
+                "objectKey": None,
+                "bucket": None,
+                "checksumSha256": None,
+                "sizeBytes": 0,
             }
         if mode == "local":
             return self._archive_local(snapshot, payload_json)
@@ -920,9 +1126,14 @@ class SnapshotArchiveService:
     @staticmethod
     def _failed_archive(target: str, message: str) -> dict[str, Any]:
         return {
-            "status": "FAILED", "target": target, "location": None,
-            "error": _truncate(message), "objectKey": None, "bucket": None,
-            "checksumSha256": None, "sizeBytes": 0,
+            "status": "FAILED",
+            "target": target,
+            "location": None,
+            "error": _truncate(message),
+            "objectKey": None,
+            "bucket": None,
+            "checksumSha256": None,
+            "sizeBytes": 0,
         }
 
     def _archive_local(self, snapshot: dict[str, Any], payload_json: str) -> dict[str, Any]:
@@ -939,9 +1150,14 @@ class SnapshotArchiveService:
             body = payload_json.encode("utf-8")
             target.write_bytes(body)
             return {
-                "status": "ARCHIVED", "target": "LOCAL", "location": str(target),
-                "error": None, "objectKey": file_name, "bucket": None,
-                "checksumSha256": _sha256_hex(body), "sizeBytes": len(body),
+                "status": "ARCHIVED",
+                "target": "LOCAL",
+                "location": str(target),
+                "error": None,
+                "objectKey": file_name,
+                "bucket": None,
+                "checksumSha256": _sha256_hex(body),
+                "sizeBytes": len(body),
             }
         except OSError as exc:
             return self._failed_archive("LOCAL", str(exc))
@@ -952,8 +1168,10 @@ class SnapshotArchiveService:
             return self._failed_archive("S3", error or "S3 未配置")
         bucket = self.settings.governance_s3_bucket.strip()
         prefix = self.settings.governance_s3_prefix.strip().strip("/")
-        object_key = f"{prefix}/governance-snapshot-{snapshot['id']}.json" if prefix else (
-            f"governance-snapshot-{snapshot['id']}.json"
+        object_key = (
+            f"{prefix}/governance-snapshot-{snapshot['id']}.json"
+            if prefix
+            else (f"governance-snapshot-{snapshot['id']}.json")
         )
         body = payload_json.encode("utf-8")
         checksum = _sha256_hex(body)
@@ -967,14 +1185,17 @@ class SnapshotArchiveService:
         except Exception as exc:  # noqa: BLE001
             return self._failed_archive("S3", str(exc) or type(exc).__name__)
         return {
-            "status": "ARCHIVED", "target": "S3", "location": f"s3://{bucket}/{object_key}",
-            "error": None, "objectKey": object_key, "bucket": bucket,
-            "checksumSha256": checksum, "sizeBytes": len(body),
+            "status": "ARCHIVED",
+            "target": "S3",
+            "location": f"s3://{bucket}/{object_key}",
+            "error": None,
+            "objectKey": object_key,
+            "bucket": bucket,
+            "checksumSha256": checksum,
+            "sizeBytes": len(body),
         }
 
-    def _record_archived(
-        self, snapshot_id: str, payload_json: str, result: dict[str, Any]
-    ) -> None:
+    def _record_archived(self, snapshot_id: str, payload_json: str, result: dict[str, Any]) -> None:
         if result.get("status") != "ARCHIVED":
             return
         target = str(result.get("target") or "").upper()
@@ -990,7 +1211,8 @@ class SnapshotArchiveService:
         retention = max(0, int(self.settings.relay_governance_lifecycle_retention_days))
         expires_at = (
             int((datetime.now(self._tz()) + timedelta(days=retention)).timestamp() * 1000)
-            if retention > 0 else None
+            if retention > 0
+            else None
         )
         if target == "S3":
             rule_id = (
@@ -1004,9 +1226,7 @@ class SnapshotArchiveService:
             lifecycle_policy = "local-forever" if retention <= 0 else f"local-retain-{retention}d"
         table = GOVERNANCE_ARCHIVE_OBJECTS
         with self.database.engine.begin() as conn:
-            existing = (
-                conn.execute(select(table).where(table.c.id == object_id)).mappings().first()
-            )
+            existing = conn.execute(select(table).where(table.c.id == object_id)).mappings().first()
             if existing is None:
                 conn.execute(
                     table.insert().values(
@@ -1163,7 +1383,8 @@ class SnapshotArchiveService:
 
         def dataset_map(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
             return {
-                str(item.get("dataset")): item for item in (report.get("datasets") or [])
+                str(item.get("dataset")): item
+                for item in (report.get("datasets") or [])
                 if isinstance(item, dict)
             }
 
@@ -1196,6 +1417,7 @@ class SnapshotArchiveService:
                     "toStatus": r_item.get("status"),
                 }
             )
+
         def hourly_attempts(payload: dict[str, Any]) -> int:
             hourly = payload.get("hourlyCapacity")
             if isinstance(hourly, dict):
@@ -1216,8 +1438,7 @@ class SnapshotArchiveService:
             - trend_sum(left_payload, "trafficAttempts"),
             "trafficTokensDelta": trend_sum(right_payload, "trafficTokens")
             - trend_sum(left_payload, "trafficTokens"),
-            "hourlyAttemptsDelta": hourly_attempts(right_payload)
-            - hourly_attempts(left_payload),
+            "hourlyAttemptsDelta": hourly_attempts(right_payload) - hourly_attempts(left_payload),
             "datasets": datasets,
         }
 
@@ -1250,7 +1471,7 @@ class SnapshotArchiveService:
             )
         title = f"Governance Snapshot {html.escape(snapshot_id)}"
         return (
-            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+            '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
             f"<title>{title}</title>"
             "<style>body{font-family:sans-serif;margin:24px;color:#1f2933}"
             "table{border-collapse:collapse;margin:12px 0 24px;width:100%}"
@@ -1383,8 +1604,8 @@ class SnapshotArchiveService:
         failed = sum(
             1
             for row in rows
-            if str(row["verification_status"]).upper() in (STATUS_MISSING, STATUS_CORRUPTED,
-                                                           STATUS_FAILED)
+            if str(row["verification_status"]).upper()
+            in (STATUS_MISSING, STATUS_CORRUPTED, STATUS_FAILED)
         )
         return {
             "generatedAt": self._iso(now_ms),
@@ -1564,10 +1785,26 @@ class SnapshotArchiveService:
             "verifiedAt": self._iso(now_ms),
         }
 
-    def verify_batch(self, limit: int | None = None) -> list[dict[str, Any]]:
-        size = 20 if limit is None or limit <= 0 else min(MAX_LIST_SIZE, int(limit))
+    def verify_batch(
+        self, limit: int | None = None, restore: bool | None = None
+    ) -> list[dict[str, Any]]:
+        configured = max(1, int(self.settings.relay_governance_verification_batch_size))
+        size = configured if limit is None or limit <= 0 else min(MAX_LIST_SIZE, max(1, int(limit)))
+        restore_requested = (
+            bool(self.settings.relay_governance_restore_verification_enabled)
+            if restore is None
+            else bool(restore)
+        )
         with self.database.engine.connect() as conn:
-            ids = [
+            unverified = [
+                row[0]
+                for row in conn.execute(
+                    select(GOVERNANCE_ARCHIVE_OBJECTS.c.id)
+                    .where(GOVERNANCE_ARCHIVE_OBJECTS.c.verification_status == STATUS_UNVERIFIED)
+                    .order_by(GOVERNANCE_ARCHIVE_OBJECTS.c.archived_at.asc())
+                ).all()
+            ]
+            ordered = [
                 row[0]
                 for row in conn.execute(
                     select(GOVERNANCE_ARCHIVE_OBJECTS.c.id).order_by(
@@ -1576,4 +1813,10 @@ class SnapshotArchiveService:
                     )
                 ).all()
             ]
-        return [self.verify_object(object_id, restore=True) for object_id in ids[:size]]
+        ids: list[str] = []
+        for object_id in unverified + [item for item in ordered if item not in unverified]:
+            if object_id not in ids:
+                ids.append(object_id)
+            if len(ids) >= size:
+                break
+        return [self.verify_object(object_id, restore=restore_requested) for object_id in ids]

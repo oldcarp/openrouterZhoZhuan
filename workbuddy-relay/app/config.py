@@ -123,6 +123,17 @@ class Settings(BaseSettings):
     relay_governance_lifecycle_retention_days: int = Field(default=365, ge=0)
     relay_governance_s3_lifecycle_rule_id: str = "openrouter-relay-archive-lifecycle"
     relay_governance_s3_path_style: bool = True
+    # WP-4 定时任务（清理 / 快照 / 归档对象校验；对应旧 relay.governance.* 调度器）
+    relay_governance_cleanup_interval_seconds: int = Field(default=86_400, ge=1)
+    relay_governance_initial_delay_seconds: int = Field(default=120, ge=0)
+    relay_governance_snapshot_enabled: bool = True
+    relay_governance_snapshot_interval_seconds: int = Field(default=86_400, ge=1)
+    relay_governance_snapshot_initial_delay_seconds: int = Field(default=300, ge=0)
+    relay_governance_verification_enabled: bool = True
+    relay_governance_verification_interval_seconds: int = Field(default=86_400, ge=1)
+    relay_governance_verification_initial_delay_seconds: int = Field(default=300, ge=0)
+    relay_governance_verification_batch_size: int = Field(default=20, ge=1, le=100)
+    relay_governance_restore_verification_enabled: bool = True
 
     # WP-5 流量画像 / 容量 / 校准（对应旧 relay.traffic.* / relay.capacity.* / relay.calibration.*）
     relay_context_recent_messages: int = Field(default=10, ge=1)

@@ -38,6 +38,7 @@ from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
 from .errors import install_exception_handlers
 from .governance import GovernanceService, SnapshotArchiveService
+from .governance_scheduler import GovernanceScheduler
 from .logging_config import configure_logging
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
@@ -111,6 +112,14 @@ def create_app(
     )
     calibration_report_service.governance = governance_service
     snapshot_service = SnapshotArchiveService(database, settings, governance_service)
+    governance_scheduler = GovernanceScheduler(
+        settings=settings,
+        governance=governance_service,
+        snapshots=snapshot_service,
+        locks=locks,
+        audit=audit_service,
+        operations=operations_service,
+    )
     session_service = SessionService(database, settings)
     maintenance_service = MaintenanceService(
         settings=settings,
@@ -155,6 +164,7 @@ def create_app(
         rules=rule_service,
         governance=governance_service,
         snapshots=snapshot_service,
+        governance_scheduler=governance_scheduler,
         traffic=traffic_service,
         capacity=capacity_service,
         calibration=calibration_service,
@@ -184,6 +194,14 @@ def create_app(
             background_tasks.append(asyncio.create_task(_operations_flush_loop(services)))
             if settings.relay_calibration_experiment_enabled:
                 background_tasks.append(asyncio.create_task(_calibration_loop(services)))
+            if settings.relay_governance_enabled:
+                background_tasks.append(asyncio.create_task(_governance_cleanup_loop(services)))
+            if settings.relay_governance_snapshot_enabled:
+                background_tasks.append(asyncio.create_task(_governance_snapshot_loop(services)))
+            if settings.relay_governance_verification_enabled:
+                background_tasks.append(
+                    asyncio.create_task(_governance_verification_loop(services))
+                )
         try:
             yield
         finally:
@@ -287,3 +305,33 @@ async def _calibration_loop(services: Services) -> None:
         await asyncio.sleep(
             services.settings.relay_calibration_experiment_evaluation_interval_seconds
         )
+
+
+async def _governance_cleanup_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_governance_initial_delay_seconds)
+    while True:
+        try:
+            services.governance_scheduler.run_scheduled_cleanup()
+        except Exception:
+            logger.exception("scheduled governance cleanup failed")
+        await asyncio.sleep(services.settings.relay_governance_cleanup_interval_seconds)
+
+
+async def _governance_snapshot_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_governance_snapshot_initial_delay_seconds)
+    while True:
+        try:
+            services.governance_scheduler.run_scheduled_snapshot()
+        except Exception:
+            logger.exception("scheduled governance snapshot failed")
+        await asyncio.sleep(services.settings.relay_governance_snapshot_interval_seconds)
+
+
+async def _governance_verification_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_governance_verification_initial_delay_seconds)
+    while True:
+        try:
+            services.governance_scheduler.run_scheduled_archive_verification()
+        except Exception:
+            logger.exception("scheduled governance archive verification failed")
+        await asyncio.sleep(services.settings.relay_governance_verification_interval_seconds)

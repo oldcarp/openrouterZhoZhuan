@@ -12,6 +12,7 @@ from .config import Settings
 from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
 from .governance import GovernanceService, SnapshotArchiveService
+from .governance_scheduler import GovernanceScheduler
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
@@ -48,6 +49,7 @@ class Services:
     rules: SchedulingRuleService
     governance: GovernanceService
     snapshots: SnapshotArchiveService
+    governance_scheduler: GovernanceScheduler
     traffic: TrafficService
     capacity: CapacityService
     calibration: CalibrationService
