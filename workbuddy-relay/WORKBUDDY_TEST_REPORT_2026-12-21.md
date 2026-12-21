@@ -560,3 +560,11 @@
 
 - 管理员 Key 过期时间沿用 Python 现有 API 的 epoch ms 表示，同时兼容旧 Java 的 ISO-8601 字符串输入；响应 createdAt/expiresAt/lastUsedAt 为 epoch ms。
 - 本轮新路由需重新发布后在线上生效（发布前另行确认）；未改变既有 WP-3 策略/调度行为。
+
+### 22.3 线上验证（重新发布，PID 3796，`verified=true`）
+
+- 复现脚本 `relay-infra/monitor/verify_wp3tail_deploy.py`（不打印 Secret）：
+  - `GET /v1/admin/keys?size=5` 200（totalElements=2，字段 createdAt/enabled/expired/expiresAt/id/lastUsedAt/name/prefix/rateLimitRpm/userId）；详情 200；`userId` 过滤+分页 200。
+  - 临时 Key：创建 200 → expiry 设置 200（expiresAt=1893456000000、expired=false）→ 清除 200（null）→ rate-limit 12（200）→ 100001 拒绝 400；quota GET 200 → PUT（daily=2000000、window=50）200 → effective 策略一致 → resetToday 200（used=0、requests=0）→ 空 body 400；revoke 后旧 Key 鉴权 401、enable 后恢复 200、最终清理吊销与删除临时策略 200。
+  - 租户：`PUT /v1/admin/users/{userId}/tenant` 200 返回 `{user_id,tenant_id}`，非法格式 400。
+  - 审计计数：api_key.revoke=3、api_key.enable=1、api_key.expiry.update=2、api_key.rate_limit.update=1、quota.adjust=1、quota.adjust.reset=1、user.tenant.update=1；未认证访问 `/v1/admin/keys` 401。
