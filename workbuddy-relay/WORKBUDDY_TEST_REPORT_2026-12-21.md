@@ -370,3 +370,29 @@
 - `publicConfig`：`resourceId=wbcs_S9bT5svjiTfVR3KtR5TGZF`、`endpoint=https://openrouter-relay-54907.app.workbuddy.host`、`oauthRelayBaseUrl=https://www.workbuddy.cn/v2/as/genie-baas/oauth`（`publishableKey` 为公开值，不写入报告）。
 - inspect 显示云服务 LLM 亦为启用状态（`accessMode=anonymous`，`followMode=authenticated`，默认模型 19 个，未授权额外模型）；当前应用未编写任何云服务 SDK 调用，云数据库为空，不消耗资源点。
 - 说明：云服务是「应用级」托管后端（数据库/认证/存储/LLM），与中转服务自身 SQLite/PG 数据层相互独立；开启不影响现有 `/v1/**` 与 SQLite 数据。
+
+## 15. 第九轮：WP-2 协议兼容层实现与上线（2026-12-21 晚）
+
+### 15.1 实现内容
+
+- 新增 `app/compat.py`（协议转换、响应/事件合成）、`app/api/compat.py`（路由、鉴权与协议级错误包装），对齐旧 Java `OpenAiCompatibilityController` / `AnthropicCompatibilityController` / `GeminiCompatibilityController` / `OllamaCompatibilityController` / `ProtocolChatBridge`：
+
+| 协议 | 路由 | 关键行为 |
+|---|---|---|
+| OpenAI Responses | `POST /v1/responses` | `instructions`/`input`（字符串或块数组）、`function_call`/`function_call_output`、`tools`、`previous_response_id`（`resp_<session_id>` 续接会话）、`max_output_tokens`；事件流 `response.created/in_progress/output_item.*/content_part.*/output_text.*/completed`；输出 `object=response`、`output_text`、`usage`、`x_relay` |
+| OpenAI Legacy | `POST /v1/completions` | `prompt`（字符串/数组）、`text_completion` 响应；`stream=true` 单 chunk + `data: [DONE]` |
+| Azure 别名 | `/openai/deployments/{deployment}/chat/completions\|completions\|responses` | deployment 作为默认模型名；chat 走原生增量 SSE |
+| Anthropic Messages | `POST /v1/messages` | `x-api-key`/Bearer 等统一鉴权；system 文本/块、text/image/tool_use/tool_result、`input_schema` 工具；`stop_reason`（`max_tokens`/`tool_use`/`end_turn`）；事件流 `message_start/content_block_start/delta/stop/message_delta/message_stop` |
+| Gemini v1beta | `GET /v1beta/models`、`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent?alt=sse` | `x-goog-api-key`/`?key=`/Bearer；`systemInstruction`/`contents`（text/inlineData/functionCall/functionResponse）/`generationConfig`/`functionDeclarations`；`candidates[].content.parts`、`usageMetadata`、`modelVersion`；`alt=sse` 为 SSE 否则 JSON 数组 |
+| Ollama | `GET /api/tags\|version\|ps`、`POST /api/show\|chat\|generate` | NDJSON 两行合成流；`images`→data URL；`options.num_predict/temperature`；`show` 未知模型 404；`/api/**` 回环匿名仅 `RELAY_COMPAT_ANONYMOUS_LOOPBACK=true` 时允许 |
+
+- 鉴权：兼容入口统一复用 `credential_from_request`；错误按协议包装：OpenAI `{"error":{"message","type","code"}}`、Anthropic `{"type":"error","error":{"type","message"}}`（401→authentication_error、403→permission_error、404→not_found_error、429→rate_limit_error、5xx→api_error、其余→invalid_request_error）、Gemini `{"error":{"code","message","status"}}`、Ollama `{"error": message}`。
+- 流式语义（与旧系统一致，文档已注明首字延迟限制）：Responses/Anthropic/Gemini/Legacy/Ollama 先完整读取上游非流式响应，再合成目标协议事件，首字延迟≈完整响应时间；OpenAI Chat 与 Azure chat 保持原生增量透传。
+- 测试：新增 `tests/integration/test_wp2_compat_protocols.py` 7 项（Responses 非流式/流式/`previous_response_id` 续会话、Legacy 非流式/流式、Azure 别名、Anthropic 工具与事件流与错误包装、Gemini 列表/生成/SSE/错误包装、Ollama 标签/版本/ps/show/chat NDJSON/generate/图片与选项、回环匿名开关、各协议 401/503 错误包装）；全量 **74 passed**（配本机 PG）/ 70 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
+
+### 15.2 重新发布与线上验证（同一应用/分享链接）
+
+- 重新发布成功（`verified=true`），新 PID 5730；线上只读接口：`/api/version` 200、`/api/tags` 200（6 个模型）、`/v1beta/models` 200（6 个模型，`models/...` 前缀）、`/api/show` 200。
+- 真实上游调用：`POST /v1/responses`（`x-relay-api-key`）**200 / 10.0s**，`object=response`、`model=nvidia/nemotron-3.5-lightning:free`（`switched=true`）、`usage.total_tokens=56`；`POST /v1/messages` **200 / 1.6s**，`type=message`、`stop_reason=max_tokens`、`usage={input_tokens:24, output_tokens:32}`、`blocks=['text']`。
+- 线上新发现（并入 WB-04 结论）：WorkBuddy 网关除覆盖 `Authorization` 外，`x-api-key` 也会被网关替换/注入（匿名请求到应用侧显示“API Key 无效”而非“缺少 API Key”），因此在平台域名下兼容协议同样应使用 `x-relay-api-key` 头；本地/自托管环境 `x-api-key`/`x-goog-api-key`/`?key=` 正常。
+- 剩余：WP-3 调度策略与治理、WP-4 数据治理/快照/S3 归档、WP-5 容量与校准、WP-6 旧数据 ETL、WP-7 正式切换演练；平台项 WB-08/WB-06/WB-04 不变。
