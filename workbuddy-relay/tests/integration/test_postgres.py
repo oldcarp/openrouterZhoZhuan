@@ -79,6 +79,7 @@ def test_concurrent_migrations_are_serialized(pg_database: str) -> None:
             "0003_wp1_health_probe_timestamp",
             "0004_wp1_operations_metrics",
             "0005_wp3_policies_scheduling",
+            "0006_wp4_governance",
         ]
         tables = set(inspect(database.engine).get_table_names())
         assert {

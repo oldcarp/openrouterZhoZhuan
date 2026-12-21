@@ -652,6 +652,7 @@ def test_fresh_database_contains_all_required_tables(tmp_path) -> None:
         "0003_wp1_health_probe_timestamp",
         "0004_wp1_operations_metrics",
         "0005_wp3_policies_scheduling",
+        "0006_wp4_governance",
     ]
     database.dispose()
 
@@ -699,6 +700,7 @@ def test_old_0001_database_upgrades_indexes_without_data_loss(tmp_path) -> None:
         "0003_wp1_health_probe_timestamp",
         "0004_wp1_operations_metrics",
         "0005_wp3_policies_scheduling",
+        "0006_wp4_governance",
     ]
     assert username == "legacy"
     index_names = {

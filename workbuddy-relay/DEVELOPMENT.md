@@ -173,7 +173,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 结果：
 
 - `ruff check`：通过。
-- `pytest`：**79 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 75 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/integration/test_wp1_operations_alerts.py`、`tests/integration/test_security_and_backup.py`、`tests/integration/test_wp2_compat_protocols.py`、`tests/integration/test_wp3_policies_scheduling.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
+- `pytest`：**84 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 80 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/integration/test_wp1_operations_alerts.py`、`tests/integration/test_security_and_backup.py`、`tests/integration/test_wp2_compat_protocols.py`、`tests/integration/test_wp3_policies_scheduling.py`、`tests/integration/test_wp4_governance.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
 - `compileall`：通过。
 - `pip check`：`No broken requirements found.`
 - 测试覆盖：生产配置守卫与完整失败矩阵、数据库迁移/旧库保护/0001→0002 升级、鉴权与角色、Key 哈希与吊销、登录错误、模型刷新过滤、显式/未知模型策略、能力过滤、非流式 403/429/5xx/超时切换、400/401/流中段失败处理、全候选失败 503、流式切换、无 usage 流式额度收尾分片、`/v1/models` 标准 OpenAI 信封、`x_relay`、额度递增、会话隔离、切换审计权限、凭证头优先级、伪造转发头与右向左 XFF 链解析、OpenRouter 客户端请求解析、共享租约互斥/过期接管/心跳、上游槽位拒绝与流中断释放、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却、Prometheus 指标族、`Retry-After` 解析、日志查询 Key/Bearer/Token 脱敏、SQLite 在线备份恢复，以及真实 PostgreSQL 并发迁移、租约接管、共享槽位、额度与限流并发原子性。
@@ -212,6 +212,21 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `TEST_DATABASE_URL` 指向该 PG：`pytest -q` → **60 passed**（含 4 项真实 PG 集成测试）；生产模式 + `DATABASE_URL` 指向 PG 启动冒烟通过：health UP、注册/管理接口 200、`schema_migrations` 0001→0003、11 张表，进程重启与 PG 停启后数据保留（迁移幂等）。
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
+
+### 3.1.11 第十轮：WP-4 数据治理、快照与归档（2026-12-21 晚）
+
+- 迁移 `0006_wp4_governance`：新增 `model_traffic_daily`、`model_traffic_breakdown_daily`、`model_traffic_hourly`（空表骨架，WP-5 写入）与 `governance_report_snapshots`、`governance_archive_objects` 及索引。
+- `app/governance.py`：
+  - 十类数据集（audit/switch/traffic/traffic_breakdown/traffic_hourly/quota/operations_event/operations_metrics/archived_session/governance_snapshot）保留策略来自 `RELAY_GOVERNANCE_*_RETENTION_DAYS`；`report()` 输出数据集快照（totalRows/eligibleRows/cutoff/oldest/newest/status）+ 审计动作分布、切换原因/状态、模型流量聚合、配额汇总、归档会话汇总。
+  - `cleanup(dryRun)`：只读 dry-run；非 dry-run 通过 `relay_locks` 租约互斥（冲突 409）；按 `RELAY_GOVERNANCE_BATCH_SIZE` / `MAX_BATCHES` 分批 `DELETE ... WHERE id IN (SELECT id ... LIMIT n)`，超出批次上限标记 `truncated`，写 `governance.cleanup` 审计（按数据集删除行数）。
+  - `trend(days, horizonDays)`：当前/上一周期按日聚合（audit/switch/traffic/quota/operations/events/archived）+ 指标对比 changeRate/direction + 保留建议占位；`capacityForecast` 为 null（WP-5 接入）。
+  - `export(dataset, from, to, limit, format)`：csv/jsonl，默认近 30 天、默认 10000 行、上限 100000，时间列按日期或 epoch ms 边界过滤，写 `governance.export` 审计。
+  - 快照：`POST /snapshots` 生成 payload（governanceReport + trendReport + hourlyCapacity:null）并 SHA-256 哈希落库，按归档模式自动归档（local 写文件；s3 用自实现 AWS SigV4 PUT）；`/snapshots` 列表、`/{id}` 详情、`/diff` 差异、`/visualize` HTML（CSP `default-src 'none'` + nosniff）、`/download` JSON 附件、`/{id}/archive` 重新归档。
+  - 归档对象：`governance_archive_objects` 记录 target/location/objectKey/bucket/checksum/size/生命周期（`local-retain-Nd`/`local-forever`/`s3-lifecycle:<rule>`/`s3-external-no-expiry`，状态 ACTIVE/EXPIRED/FOREVER）；`verify`/`restore-verify` 读取本地或 S3 对象校验 SHA-256 与大小（VERIFIED/CORRUPTED/MISSING/FAILED，恢复验证额外校验 payload 可解析为治理快照）；`verify-batch` 按最久未校验优先批量（默认 20，上限 100）；`stats`/`lifecycle-policy` 汇总。
+- 路由集中在 `app/api/admin_governance.py`，全部管理员鉴权 + 审计（snapshot.create/archive、archive_object.verify/restore_verify/verify_batch）。
+- 测试 `tests/integration/test_wp4_governance.py` 5 项：报表/清理 dry-run→截断批处理→完成与审计、趋势对比与 CSV/JSONL 导出/参数校验、快照-差异-HTML-下载-本地归档-归档对象校验（VERIFIED→篡改 CORRUPTED→删除 MISSING→verify-batch）、S3 兼容归档（本地 mock S3 校验 SigV4 头/内容哈希/verify/restore-verify/缺失与失败路径）、聊天主链路回归。
+- 全量 `pytest` **84 passed**（配 PG）/ 80 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过。
+- 说明与未完成项：趋势 `capacityForecast` 与 `retentionRecommendations` 自动建议、S3 真实目标环境 verify、`governance_snapshot` 调度自动生成（定时器）未在本轮落地，需要 WP-5 / 真实 S3 凭据；已用本地 mock S3 完成 S3 模拟服务测试。
 
 ### 3.1.10 第九轮：WP-3 调度策略与治理（2026-12-21 晚）
 

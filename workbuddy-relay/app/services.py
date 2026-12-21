@@ -9,6 +9,7 @@ from .auth import AuthService
 from .config import Settings
 from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
+from .governance import GovernanceService, SnapshotArchiveService
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
@@ -42,3 +43,5 @@ class Services:
     operations: OperationsService
     policies: PolicyService
     rules: SchedulingRuleService
+    governance: GovernanceService
+    snapshots: SnapshotArchiveService

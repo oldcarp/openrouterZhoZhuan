@@ -102,6 +102,28 @@ class Settings(BaseSettings):
     relay_policy_default_scheduling_weight: float = 1.0
     relay_scheduling_rule_cache_seconds: int = Field(default=15, ge=0)
 
+    # WP-4 数据治理 / 快照 / 归档（对应旧 relay.governance.*）
+    relay_governance_enabled: bool = True
+    relay_governance_audit_retention_days: int = 365
+    relay_governance_switch_retention_days: int = 180
+    relay_governance_traffic_retention_days: int = 90
+    relay_governance_traffic_breakdown_retention_days: int = 90
+    relay_governance_traffic_hourly_retention_days: int = 30
+    relay_governance_quota_retention_days: int = 180
+    relay_governance_operation_event_retention_days: int = 90
+    relay_governance_operation_metrics_retention_days: int = 365
+    relay_governance_archived_session_retention_days: int = 90
+    relay_governance_snapshot_retention_days: int = 180
+    relay_governance_batch_size: int = Field(default=500, ge=1)
+    relay_governance_max_batches: int = Field(default=1000, ge=1)
+    relay_governance_snapshot_window_days: int = Field(default=14, ge=1)
+    relay_governance_snapshot_horizon_days: int = Field(default=7, ge=0)
+    relay_governance_snapshot_hourly_days: int = Field(default=7, ge=1)
+    relay_governance_snapshot_hourly_horizon_hours: int = Field(default=24, ge=0)
+    relay_governance_lifecycle_retention_days: int = Field(default=365, ge=0)
+    relay_governance_s3_lifecycle_rule_id: str = "openrouter-relay-archive-lifecycle"
+    relay_governance_s3_path_style: bool = True
+
     business_timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False
     trusted_proxy_cidrs: str = ""

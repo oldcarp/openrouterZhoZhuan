@@ -5,8 +5,13 @@ from sqlalchemy.engine import Connection
 
 from .db import (
     ARCHIVED_SESSIONS,
+    GOVERNANCE_ARCHIVE_OBJECTS,
+    GOVERNANCE_REPORT_SNAPSHOTS,
     MANAGEMENT_AUDIT,
     METADATA,
+    MODEL_TRAFFIC_BREAKDOWN_DAILY,
+    MODEL_TRAFFIC_DAILY,
+    MODEL_TRAFFIC_HOURLY,
     OPERATIONAL_EVENTS,
     OPERATIONAL_METRICS_DAILY,
     RELAY_LOCKS,
@@ -45,10 +50,25 @@ def migration_0005_wp3_policies_scheduling(conn: Connection) -> None:
             index.create(bind=conn, checkfirst=True)
 
 
+def migration_0006_wp4_governance(conn: Connection) -> None:
+    tables = (
+        MODEL_TRAFFIC_DAILY,
+        MODEL_TRAFFIC_BREAKDOWN_DAILY,
+        MODEL_TRAFFIC_HOURLY,
+        GOVERNANCE_REPORT_SNAPSHOTS,
+        GOVERNANCE_ARCHIVE_OBJECTS,
+    )
+    for table in tables:
+        table.create(bind=conn, checkfirst=True)
+        for index in table.indexes:
+            index.create(bind=conn, checkfirst=True)
+
+
 MIGRATIONS = [
     ("0001_initial", migration_0001_initial),
     ("0002_wp1_indexes", migration_0002_wp1_indexes),
     ("0003_wp1_health_probe_timestamp", migration_0003_wp1_health_probe_timestamp),
     ("0004_wp1_operations_metrics", migration_0004_wp1_operations_metrics),
     ("0005_wp3_policies_scheduling", migration_0005_wp3_policies_scheduling),
+    ("0006_wp4_governance", migration_0006_wp4_governance),
 ]

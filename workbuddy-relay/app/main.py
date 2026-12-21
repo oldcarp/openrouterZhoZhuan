@@ -13,6 +13,7 @@ from .api import (
     admin,
     admin_audit,
     admin_backup,
+    admin_governance,
     admin_operations,
     admin_policies,
     admin_scheduling,
@@ -31,6 +32,7 @@ from .config import Settings
 from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
 from .errors import install_exception_handlers
+from .governance import GovernanceService, SnapshotArchiveService
 from .logging_config import configure_logging
 from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
@@ -81,6 +83,8 @@ def create_app(
     )
     audit_service = ManagementAuditService(database)
     rate_limiter = RateLimiter(database, settings, metrics, operations=operations_service)
+    governance_service = GovernanceService(database, settings, locks=locks)
+    snapshot_service = SnapshotArchiveService(database, settings, governance_service)
     session_service = SessionService(database, settings)
     maintenance_service = MaintenanceService(
         settings=settings,
@@ -121,6 +125,8 @@ def create_app(
         operations=operations_service,
         policies=policy_service,
         rules=rule_service,
+        governance=governance_service,
+        snapshots=snapshot_service,
     )
 
     @asynccontextmanager
@@ -178,6 +184,7 @@ def create_app(
     app.include_router(admin_backup.router)
     app.include_router(admin_policies.router)
     app.include_router(admin_scheduling.router)
+    app.include_router(admin_governance.router)
     app.include_router(compat_api.router)
     return app
 
