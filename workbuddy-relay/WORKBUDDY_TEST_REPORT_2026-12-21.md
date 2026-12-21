@@ -625,3 +625,10 @@
 1. 云厂商真实 S3 桶凭据（写入 `relay-infra/relay-s3.env` 后可运行 `scripts/verify_s3_archive.py` 复测）。
 2. 真实旧 Java 生产库与旧服务环境（按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 做一次真实切流/回切）。
 3. 平台能力：WB-08 Secret 注入、WB-06 可信代理真实 IP、WB-04 `Authorization` 透传、WB-09 云沙箱直连外置 PG/高可用（当前 SQLite + 每日备份已满足单实例使用与容灾）。
+
+## 26. 根路径友好首页（2026-12-21 晚）
+
+- 背景：分享链接根路径 `/` 未定义路由，浏览器打开显示 FastAPI `{"detail":"Not Found"}`；新增 `app/api/home.py` 后 `GET /` 返回中文导航首页。
+- 首页内容：运行状态/版本徽标、Swagger `/docs` 与 OpenAPI 按钮、鉴权说明（平台域名用 `x-relay-api-key`，本地可用 Bearer）、非流式/流式 curl 示例、常用端点表格（含 `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/...`、`/api/tags`、`/v1/sessions` 等），标注管理接口需管理员 Key 且页面不含任何凭据；响应带 CSP 与 nosniff。
+- 测试 `tests/integration/test_home_page.py` 1 项；全量 `pytest` **98 passed**（配 PG + Java 演练环境）；ruff/compileall 通过；代码提交 `ffc125d`。
+- 重新发布线上验证：`GET /` 200 `text/html; charset=utf-8`（6,985 字节，包含 WorkBuddy Relay 与 `/docs` 链接，CSP 生效），`/docs` 200。

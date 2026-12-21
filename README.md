@@ -4,7 +4,7 @@
 > - 新版本入口：`workbuddy-relay/`（启动：`python -m app`；线上：`https://openrouter-relay-54907.app.workbuddy.host/`，分享码见本机 `relay-infra/monitor/share.txt`）
 > - 文档：`workbuddy-relay/README.md`、`workbuddy-relay/DEVELOPMENT.md`、`workbuddy-relay/WORKBUDDY_TEST_REPORT_2026-12-21.md`（§22–§25 为最终收尾记录）、`workbuddy-relay/docs/CUTOVER_ROLLBACK_RUNBOOK.md`
 > - 运维脚本：`workbuddy-relay/scripts/legacy_export.py` / `legacy_etl.py`（旧数据导出导入）、`smoke_test.py`（真实冒烟）、`cutover_drill.py`（切换/回滚演练，支持 `--java-jar` 真实旧 Java 服务）、`verify_s3_archive.py`（真实 S3/S3 兼容归档验证）
-> - 测试基线：`pytest -q` 97 passed（需本机 PG 与旧 Java 演练环境变量；仅 PG 96 passed + 1 skipped；无 PG/无 Java 92 passed + 5 skipped）
+> - 测试基线：`pytest -q` 98 passed（需本机 PG 与旧 Java 演练环境变量；仅 PG 96 passed + 1 skipped；无 PG/无 Java 92 passed + 5 skipped）
 > - 本机辅助：`D:/WeiXiaoChengXv/relay-infra/`（PG 16.10、JDK 17/Maven、rclone、备份、监控脚本）；线上 SQLite 每天 00:00 由 WorkBuddy 定时任务拉备份到 `relay-infra/backups/`（Windows 计划任务 `WorkBuddyRelayDailyBackup` 00:05 双保险，`--skip-if-today`）。
 > - 下方内容为旧 Spring Boot 版本说明，保留作为历史参考；旧 Java 目录按重写计划在最终观察期后归档。
 

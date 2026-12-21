@@ -213,6 +213,13 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.18 第十八轮：根路径友好首页（2026-12-21 晚）
+
+- 新增 `app/api/home.py`：`GET /` 返回中文只读导航首页（服务运行中/版本徽标、快速开始按钮 Swagger/OpenAPI/健康状态、鉴权说明 x-relay-api-key 与 Bearer、聊天 curl 示例、12 个常用端点表格、安全提示），纯内联 CSS 无外部资源，响应头 `CSP default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` 与 `X-Content-Type-Options: nosniff`；页面不含任何密钥/分享码。
+- 测试 `tests/integration/test_home_page.py` 1 项（200 text/html、CSP、无 Secret、/docs 200、鉴权行为不变）；全量 `pytest` **98 passed**（配 PG + Java 演练环境）。
+- 重新发布（`verified=true`）并线上确认：`GET /` 200 text/html 6,985 字节（含 WorkBuddy Relay 与 /docs 链接、CSP 生效），`/docs` 200。
+- 说明：此前分享链接根路径因未定义 `/` 路由显示 FastAPI 默认 `{"detail":"Not Found"}`；现已由友好首页取代。
+
 ### 3.1.17 第十七轮：真实 S3 兼容目标归档验证（2026-12-21 晚）
 
 - 新增 `scripts/verify_s3_archive.py`：给定 endpoint/region/bucket/prefix/AccessKey/SecretKey（可选 session token、path-style 开关），以 production 模式 + `RELAY_GOVERNANCE_ARCHIVE_MODE=s3` 启动临时 relay 实例，创建两份快照并验证：S3 PUT 归档状态/位置、归档对象注册（target S3、bucket、objectKey 前缀、大小）、verify→VERIFIED（checksum/size）、restore-verify→VERIFIED、快照下载哈希一致、verify-batch 全 VERIFIED、stats byTarget/byVerificationStatus、lifecycle-policy（archiveMode=s3、s3LifecycleEnabled=true）；`--storage-dir` 提供本机 S3 数据根目录时额外做篡改/删除/恢复演练（CORRUPTED→VERIFIED→MISSING→RESTORE VERIFIED）；报告不含 Secret。
