@@ -1,5 +1,18 @@
 # AGENTS.md - OpenRouter 中转项目记忆
 
+## 当前有效实现（2026-12-21 收尾）
+- **新版本为 Python/FastAPI，发布根目录 `workbuddy-relay/`**；旧 Spring Boot 代码（`src/`、`pom.xml`、`ops/`）仅保留作行为基准与回滚参考，不再作为主要开发目标。
+- 新版本已完成 WP-0～WP-7：核心网关、协议兼容层、策略与调度、治理/快照/定时调度、流量/容量/校准、旧数据 ETL、真实冒烟与切换/回滚演练（含真实旧 Java 服务演练）。
+- 关键文档：`workbuddy-relay/README.md`、`DEVELOPMENT.md`、`WORKBUDDY_TEST_REPORT_2026-12-21.md`（§22–§25 收尾）、`docs/CUTOVER_ROLLBACK_RUNBOOK.md`、`../WORKBUDDY_REWRITE_PLAN.md`。
+- 运行环境：Python 虚拟环境 `workbuddy-relay/.venv/Scripts/python.exe`；本机 PG `127.0.0.1:55432`（`relay-infra/relay-pg.env`）；旧 Java 构建工具 `relay-infra/tools/jdk-17.0.2`、`apache-maven-3.9.11`，产物 `target/openrouter-relay-1.0.0.jar`。
+- 线上应用：WorkBuddy `OpenRouter 中转`（`wbapp_cFEbCOxmm5O7ArGVz2Vbdv`），`https://openrouter-relay-54907.app.workbuddy.host/`；平台域名下鉴权用 `x-relay-api-key`。
+- 测试基线：配 `TEST_DATABASE_URL` + `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN` → **97 passed**；仅 PG 96 passed + 1 skipped；无 PG 无 Java 92 passed + 5 skipped；ruff/compileall 通过。
+- 备份：`relay-infra/backups/pull_online_backup.py` 每天 00:00（WorkBuddy 定时任务）拉线上 SQLite 备份到本机，保留 30 份；Windows 计划任务 `WorkBuddyRelayDailyBackup` 00:05 以 `--skip-if-today` 做双保险。
+- 尚未完成/外部条件：云厂商真实 S3 桶验证（已有 `scripts/verify_s3_archive.py` 和 rclone 实测）、真实旧 Java 生产库切流（rclone/本机演练已完成）；平台侧 WB-04/06/08/09 限制见测试报告。
+- **新版本开发约定**：见 `workbuddy-relay/DEVELOPMENT.md` 与 `WORKBUDDY_TEST_REPORT_2026-12-21.md`；迁移/变更需同步更新测试、README、DEVELOPMENT、测试报告章节并重新发布验证。
+
+以下为旧 Spring Boot 版本历史说明：
+
 ## 项目目标
 基于 Spring Boot 3.2，构建 OpenRouter 免费模型 API 中转服务，统一入口、自动路由、额度调度、无缝切换、会话管理、每日模型刷新与健康探测。
 

@@ -608,3 +608,20 @@
 
 - 云厂商实际桶（AWS S3/R2/MinIO/兼容服务）验证：拿到 endpoint/bucket/access key/secret 后可直接执行 `scripts/verify_s3_archive.py` 复测；当前无云凭据，未访问真实外部桶。
 - 真实旧 Java 生产库切流/回切。
+
+## 25. 收尾总结（2026-12-21 21:50）
+
+### 25.1 交付状态
+
+- **WP-0～WP-7 全部完成**：核心网关、协议兼容、策略/调度、治理/快照/S3 归档与定时调度、流量/容量/校准实验、旧 Java 数据 ETL、真实冒烟与切换/回滚演练（含真实旧 Java 服务）、管理员 keys/quotas/tenant 路由全部落地并线上验证。
+- 线上应用 `OpenRouter 中转`（`wbapp_cFEbCOxmm5O7ArGVz2Vbdv`）运行中，最近验证 PID 5711，后续一次重启 PID 3183 期间数据保持完整；线上治理定时任务已在 21:12:01 自动生成 `SCHEDULED` 快照（此前 §23 未等待，现已确认生效）。
+- 真实 S3 兼容目标归档验证：rclone `serve s3`（强制 AWS SigV4）15 项检查全过（§24）；云厂商外部桶仍待凭据。
+- 本机备份：`relay-infra/backups/pull_online_backup.py` 手动验证成功（905,216 字节、`integrity=ok`、7 个迁移）；已创建 WorkBuddy 每日 00:00 定时任务（id `8356f6d8-02f9-4320-b6af-f04f5839d4b9`）并注册 Windows 计划任务 `WorkBuddyRelayDailyBackup`（每天 00:05，`--skip-if-today` 双保险），保留最近 30 份并写 `backups/backup.log`。
+- 根目录 `README.md`、`AGENTS.md`、`WORKBUDDY_REWRITE_PLAN.md` 已更新指向 Python 新版与收尾状态；旧 Java 代码保留作只读参考，未删除/归档。
+- 自动化检查基线：`pytest -q` **97 passed**（配 PG + Java 演练环境）/ 96 passed + 1 skipped（仅 PG）/ 92 passed + 5 skipped（无 PG 无 Java）；ruff、compileall 通过；工作区干净。
+
+### 25.2 仅剩的外部/平台事项
+
+1. 云厂商真实 S3 桶凭据（写入 `relay-infra/relay-s3.env` 后可运行 `scripts/verify_s3_archive.py` 复测）。
+2. 真实旧 Java 生产库与旧服务环境（按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 做一次真实切流/回切）。
+3. 平台能力：WB-08 Secret 注入、WB-06 可信代理真实 IP、WB-04 `Authorization` 透传、WB-09 云沙箱直连外置 PG/高可用（当前 SQLite + 每日备份已满足单实例使用与容灾）。

@@ -1,6 +1,6 @@
 # WorkBuddy 云应用重写方案（Python + FastAPI）
 
-- 文档状态：执行中（阶段 0 脚手架完成，阶段 1 核心网关与 WP-1 核心运行能力已落地）
+- 文档状态：**已完成（2026-12-21 收尾）**；WP-0～WP-7 全部交付并线上验证，剩余仅外部凭据/平台能力项（见测试报告 §25）
 - 编写日期：2026-12-21
 - 对应问题：部署问题清单 `P-01`（WorkBuddy 云应用不支持 Java/Maven/Gradle）
 - 旧系统：`openrouterZhoZhuan`（Spring Boot 3.2 + Java 17/21）
@@ -25,7 +25,7 @@
 
 详细开发进度、已知限制和后续工作包见 `workbuddy-relay/DEVELOPMENT.md`。
 
-尚未完成：WorkBuddy 现场探测、流量统计与告警、Responses/Anthropic/Gemini/Ollama/Azure、策略与调度评分、治理快照/S3 归档、容量/校准、PostgreSQL 集成测试和旧数据 ETL。
+**2026-12-21 最终进展**：阶段 0～5 / WP-0～WP-7 均已完成并上线（协议兼容层、策略与调度、治理/快照/S3 归档与定时调度、流量/容量/校准实验、旧 Java 数据 ETL、真实冒烟与真实旧 Java 服务切换/回滚演练、真实 S3 兼容服务端归档验证；管理员 keys/quotas/tenant 路由补齐）。全量测试 97 passed（配 PG + 旧 Java 演练环境）；线上 `OpenRouter 中转` 已发布并通过真实冒烟；本机每日 00:00 自动拉取线上 SQLite 备份（Windows 计划任务 00:05 双保险）。剩余仅：云厂商真实 S3 桶（需凭据）、真实旧 Java 生产库切流（需旧库与旧服务环境），以及平台侧 WB-04/06/08/09 限制。最终记录见 `workbuddy-relay/WORKBUDDY_TEST_REPORT_2026-12-21.md` §22–§25。
 
 ## 目录
 
