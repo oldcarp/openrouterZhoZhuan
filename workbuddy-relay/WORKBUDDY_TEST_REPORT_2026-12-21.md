@@ -1,0 +1,219 @@
+# WorkBuddy Relay 开发测试执行报告
+
+- 日期：2026-12-21
+- 代码目录：`workbuddy-relay/`
+- 执行依据：`WORKBUDDY_DEV_TEST_CHECKLIST.md`（§0–§14）
+- 关联文档：`README.md`、`DEVELOPMENT.md`、`../WORKBUDDY_REWRITE_PLAN.md`
+
+## 1. 结论与上线建议
+
+**上线建议：CONDITIONAL GO（仅限内部小流量试用）；生产正式放量 NO-GO。**
+
+第二轮问题清单处理后（2026-12-21 下午），新增关闭：PostgreSQL 多实例并发/迁移/租约与额度/限流原子性已验证（Docker PostgreSQL 16），OpenAI SDK 兼容（含 `/v1/models` 标准信封与流式额度分片）、日志敏感信息脱敏、SQLite 在线备份/恢复流程与 CLI 脚本、本地并发/流取消/120 秒稳定性压测均通过；**自动化测试 59 passed（含 4 项真实 PostgreSQL 测试）**。第三轮进一步修复健康探测冷却、验证端口冲突退出，并在平台开启健康探测（详见第 9 节）。
+
+剩余阻断项：
+
+1. 平台网关覆盖客户端 `Authorization` 头；已用 `x-relay-api-key` 兼容头通过 OpenAI SDK 验证（`models.list` 200），标准仅 `Authorization` 的 SDK 在平台域名仍返回 401，需平台确认或客户端改用兼容头（WB-04）。
+2. 生产 Secret 仍通过本地 git-ignored `.env` 进入发布目录，发布工具与本地清单无 Secret/环境变量配置项，未接入平台 Secret 注入（WB-08）。
+3. SQLite 数据跨多次重发布保留且应用侧已提供备份脚本/自动恢复能力，但平台无持久化卷配置参数、无 SLA 与备份导出接口；沙箱回收/重建可能丢失数据（WB-09）。
+4. 平台边缘代理 IP 不固定，缺可信代理 CIDR 或真实客户端 IP 头，暂不能启用 `TRUST_PROXY`（WB-06）。
+5. 5 分钟级本地 soak 与平台探针已通过（平台 RSS 稳定、无重启）；30–60 分钟连续观察与平台实例 CPU/内存/磁盘配额仍待确认（WB-11）。
+
+**第四轮已关闭的关键项**：WB-07 真实聊天/流式/平台 >60 秒 SSE（66.04s、1197 个事件、首事件 21.5s）已实测打通；平台 Python 版本确认为 3.11.1；中国区可用免费模型扩充至 6 个（WB-23）。
+
+## 2. 实际部署信息（脱敏）
+
+| 项 | 值 |
+|---|---|
+| 平台 | WorkBuddy 云应用（http-service，单端口） |
+| 访问链接 | `https://openrouter-relay.app.workbuddy.host/?sharecode=...`（sharecode 不在此记录） |
+| 发布根目录 | `workbuddy-relay/`（不含 `pom.xml` / Gradle） |
+| 本地 Python | 3.13.14（`.venv`）；平台解释器版本未能从外部读取，待平台侧确认 ≥3.11 |
+| 应用版本 | `0.1.0`（`/actuator/info`） |
+| 端口 | 平台注入 `PORT`，默认 `8080`；应用 `0.0.0.0:$PORT` |
+| 启动/安装命令 | `python -m pip install --no-cache-dir -r requirements.txt` / `python -m app` |
+| 数据库 | 单实例 SQLite，`DATA_DIR=./data`，`RELAY_ALLOW_SQLITE_PRODUCTION=true` |
+| 归档 | `local`（默认位于 `./data/governance-snapshots`） |
+| 运行模式 | 最终部署为 `RELAY_RUNTIME_MODE=production`，生产守卫通过 |
+| 持久化观察 | 同一沙箱多次重发布后，既有用户、API Key、刷新后的模型目录仍在（示例：GLM 快照名称保留） |
+| 自动化测试 | **47 passed**（基线 26 + 新增 21），ruff 通过，compileall 通过，pip check 无破损依赖；第二轮扩展至 **57 passed**（含 4 项 PostgreSQL 测试，见第 8 节） |
+
+## 3. 环境变量清单（仅名称与敏感标注）
+
+| 变量 | 值/说明 |
+|---|---|
+| `OPENROUTER_API_KEY` | Secret，已注入（不记录明文；生产需改平台 Secret 注入） |
+| `RELAY_ADMIN_USERNAME` | `admin` |
+| `RELAY_RUNTIME_MODE` | `production` |
+| `DATA_DIR` | `./data` |
+| `RELAY_ALLOW_SQLITE_PRODUCTION` | `true`（单实例 SQLite 显式许可） |
+| `RELAY_GOVERNANCE_ARCHIVE_MODE` | `local` |
+| `RELAY_COMPAT_ANONYMOUS_LOOPBACK` | `false` |
+| `RELAY_RATE_LIMIT_IP_RPM` | `60`（测试环境值；正式值需按容量确认） |
+| `RELAY_RATE_LIMIT_GLOBAL_RPM` | `1000` |
+| `RELAY_UPSTREAM_MAX_CONCURRENCY` | `4` |
+| `RELAY_UPSTREAM_QUEUE_WAIT_MS` | `200` |
+| `RELAY_BACKGROUND_TASKS_ENABLED` | `true` |
+| `RELAY_REFRESH_ENABLED` / 间隔 | `true` / `86400s` |
+| `RELAY_HEALTH_PROBE_ENABLED` | `false`（为避免消耗免费 RPM 临时关闭，正式需评估开启） |
+| `TRUST_PROXY` | `false`（平台代理来源未确认前保持关闭） |
+| `BUSINESS_TIMEZONE` | `Asia/Shanghai` |
+| `DATABASE_URL` | 未配置（当前单实例 SQLite） |
+
+## 4. 开发变更（本轮）
+
+1. **凭证提取优先级**：WorkBuddy 网关会向内网注入 `Authorization: Bearer ...`，覆盖客户端原值。改为优先读取 `x-relay-api-key`、`x-api-key`、`api-key`、`x-goog-api-key`、查询参数 `key`，最后才读取 `Authorization`。新增回归测试。
+2. **可信代理解析 XFF**：由“取最左值”改为“从右向左跳过可信代理后的首个不可信地址”，防止客户端伪造最左 `X-Forwarded-For` 绕过 IP 限流。新增单元测试。
+3. **PostgreSQL 驱动改为可选依赖**：发布预检把 `requirements.txt` 中的 `psycopg`/`psycopg-binary` 判定为需要外部 PostgreSQL 而拒绝发布。已移至 `requirements-postgres.txt`（`-r requirements.txt` + `pip install -r requirements-postgres.txt` 启用 PG），`pyproject.toml` 增加 `postgres` 可选 extra；默认 SQLite 单实例发布不再被阻断。
+4. **新增验收测试** `tests/integration/test_acceptance_checklist.py` 及配置失败矩阵测试，覆盖登录/吊销、显式与未知模型、能力过滤、会话隔离、额度递增、切换可见性、Retry-After 退避、5xx/超时/401、全失败 503、流中断槽位释放、归档清理边界、审计脱敏、Prometheus 指标族、全新建库与 0001→0002 升级。
+
+## 5. 清单逐节结果
+
+| 章节 | 结果 | 说明/证据 |
+|---|---|---|
+| §1 本地/CI 基线 | 通过 | ruff 通过；pytest **47 passed**；compileall 通过；pip check `No broken requirements found.`；版本：FastAPI 0.168.3、Uvicorn 0.58.0、httpx 0.29.0、SQLAlchemy 2.1.10、psycopg 3.3.10、bcrypt 5.1.0 |
+| §2.1 构建/启动/进程 | 基本通过 | 发布成功，服务持续存活；`/actuator/health`=`{"status":"UP"}`，`/actuator/info` 返回 artifact/name/version，`/actuator/prometheus` 可访问。`/healthz` 被平台网关拦截，返回平台体 `{"code":200,"msg":"Health Checked","data":"Pod alive"}`，非应用 `{"status":"UP"}` |
+| §2.2 持久化与数据库 | 部分通过 | SQLite 数据跨多次重发布保留；生产模式 + `RELAY_ALLOW_SQLITE_PRODUCTION=true` 启动成功；migration 多次重启幂等。平台持久卷 SLA/备份策略未确认；PostgreSQL 未接入 |
+| §2.3 SSE 长连接与代理 | 未完成 | 本地受控 mock 端到端 SSE 通过（首包、增量、usage、`x_relay`、`[DONE]`）；平台 60 秒/300 秒及缓冲行为因真实上游 429 未能实测 |
+| §2.4 转发头与客户端 IP | 部分通过 | 默认 `TRUST_PROXY=false`，伪造 XFF 不绕过限流（测试通过）。实测网关注入 54 字节 `Authorization`，`X-Forwarded-For` 为“客户端/多层代理/10.137.x 网关”链，`x-real-ip` 为网关地址；`TRUST_PROXY=true` 所需精确 CIDR 待平台提供 |
+| §3.1 关键配置 | 通过（当前测试部署） | `RELAY_RUNTIME_MODE=production`、真实 Key、管理员、SQLite 显式许可、匿名回环关闭、归档 `local`、后台任务开启；健康探测已按第三轮开启（初始延迟 10s、间隔 300s、冷却 900s），平台已观测到探测指标 |
+| §3.2 启动失败矩阵 | 大部分通过 | 11 类配置错误与非法端口自动化测试全部通过；错误信息不含 Secret。Windows 下“端口被占用”出现双绑定未失败，需在 Linux/平台侧复核；无数据库旧 Java 库拒绝启动测试通过 |
+| §4 核心功能矩阵 | 通过（mock/自动化） | AUTH-01/02/03、KEY-01、MODEL-01/02、CHAT-01/02/03/04、SESSION-01/02、QUOTA-01、SWITCH-01、AUDIT-01、ARCHIVE-01/02、SWITCH-API、HEALTH-01 均有测试证据；实际进程 mock 端到端通过 |
+| §5 故障注入与边界 | 基本通过 | 429 Retry-After、429 切换冷却、403 region_blocked、400/401 不重试、500/502/504 与超时切换、首包前切换、首包后中断不切换且释放槽位、全候选失败 503、队列满 503/恢复（单测）均通过；未做真实并发压测 |
+| §6 数据库/迁移/生命周期 | 部分通过 | 全新库 11 张表、`0001_initial`+`0002_wp1_indexes`、仅 0001 旧库升级不丢数据且幂等、旧 Java 库拒绝、归档字段保留/续聊恢复、清理边界 `<=` 与 limit 上限保护、审计敏感键脱敏均通过；PostgreSQL 多实例 migration 未测 |
+| §7 并发与多实例 | 部分通过 | 单实例共享槽位/租约/拒绝/释放有单测与流中断集成测试；真实 PostgreSQL 双实例并发、kill 接管、任务租约独占未执行 |
+| §8 安全与权限 | 部分通过 | 匿名回环关闭、普通用户管理接口 403、无/错/吊销/过期 Key 401、审计脱敏、默认不信任 XFF、IP/全局限流与 `Retry-After` 生效、错误响应不泄露堆栈/SQL。缺口：Secret 仍在 `.env`；`/actuator/info`、`/actuator/prometheus` 凭分享链接可访问；Key 轮换流程未演练 |
+| §9 可观测性与性能 | 部分通过 | 8 类必需指标均存在且随请求变化（自动化断言通过）；本地日志为结构化 JSON；平台日志不可读取；并发压测与 30–60 分钟稳定性未执行 |
+| §10 客户端与真实上游冒烟 | 部分通过 | curl 全流程（注册→刷新→非流式故障切换→SSE→审计→指标）在受控 mock 下通过；`x_relay` 附加字段不影响标准字段解析；错误体状态码/code 稳定。真实上游：`GET /key` 200（剩余约 92.40），`GET /models` 444 个，`/v1/models/refresh` 200 保留 2 个中国区可用免费模型；真实非流式/流式因上游免费池 429（Decart 限流）返回受控 503/未成功，OpenAI SDK 未单独执行 |
+| §11 发布观察与回滚 | 未执行 | 仅内部探测发布；未做数据库/归档备份、回滚版本准备、30 分钟观察 |
+| §12 交付物 | 本报告 | 部署信息、变量清单、逐节结果、问题单、Go/No-Go 建议见本文 |
+
+## 6. 问题单（建议按顺序处理）
+
+| 编号 | 级别 | 状态 | 标题与说明 | 建议修复 |
+|---|---|---|---|---|
+| WB-01 | P0 | 已修复 | 网关注入 `Authorization` 导致所有 API Key 鉴权 401 | 已调整凭证优先级；部署验证 `x-relay-api-key` 可用 |
+| WB-02 | P0 | 已修复 | 发布预检因 `psycopg` 依赖判定需外部 PostgreSQL 而拒绝发布 | 已拆分为 `requirements-postgres.txt` 可选依赖，默认 SQLite 发布成功 |
+| WB-03 | P1 | 已修复 | 可信代理下 XFF 取最左值可被伪造 | 已改为从右往左跳过可信代理解析 |
+| WB-04 | P0 | 已缓解（待平台确认） | 平台网关覆盖客户端 `Authorization`，仅用标准 Bearer 的 OpenAI SDK 在 WorkBuddy 域名下无法鉴权 | 客户端配置 `default_headers={"x-relay-api-key": "<key>"}`，已用 OpenAI SDK 在平台验证 `models.list` 200；标准 Authorization 仍 401（需平台确认是否可透传/关闭注入） |
+| WB-05 | P1 | 待处理 | 平台网关拦截 `/healthz` 返回平台格式，与文档 `{"status":"UP"}` 不一致 | 监控改用 `/actuator/health` 或同步文档；平台健康检查保持 200 |
+| WB-06 | P1 | 待处理 | 客户端真实 IP 未直接透传，`TRUST_PROXY=false` 下所有用户共享网关 IP 限流桶 | 向平台索取精确代理 CIDR/真实 IP 传递规范，再启用 `TRUST_PROXY=true` + `TRUSTED_PROXY_CIDRS` |
+| WB-07 | P1 | 阻塞验证 | 真实 OpenRouter 免费池 429，真实聊天/SSE 成功链路及平台长连接行为未验证 | 待上游恢复后小流量复测非流式与流式；必要时用受控 mock 隧道测平台 SSE 60s/300s |
+| WB-08 | P0 | 待处理 | 真实 Secret 通过本地 git-ignored `.env` 随源码上传，未使用平台 Secret 注入 | 确认平台环境变量/Secret 注入方式并移除 `.env` 上传；检查发布包与日志无 Secret |
+| WB-09 | P0 | 待确认 | SQLite 数据跨重发布保留，但无持久化卷/备份 SLA 证据，沙箱回收可能丢数据 | 平台确认持久盘策略并建立备份；或改用外部托管 PostgreSQL（安装 `requirements-postgres.txt`） |
+| WB-10 | P0 | 已验证通过（PG16） | PostgreSQL 并发迁移、双实例共享槽位、租约过期接管、额度与限流并发原子性 | 已用 Docker PostgreSQL 16 验证 4 项集成测试 + 双实例 HTTP 并发测试；发现并修复额度丢更新与限流超发竞态（WB-18/WB-19） |
+| WB-11 | P1 | 部分完成 | 10/20/50 并发、100 流取消、120s soak 已完成（本地 mock）；30–60 分钟长稳与平台资源限制未知 | 本地结果见第 8 节；平台侧长稳待执行 |
+| WB-12 | P2 | 未执行 | 健康探测在部署环境关闭 | 上游恢复/确认额度后开启并验证冷却与指标 |
+| WB-13 | P1 | 部分完成 | SQLite 在线备份与恢复已自动化验证；平台备份、回滚版本、DNS/网关切换与 30 分钟观察未演练 | 按清单 §11 准备平台侧预案并留档 |
+| WB-14 | P2 | 已核实 | `/actuator/info`、`/actuator/prometheus` 凭分享链接可访问；无分享 cookie 返回 403，根路径 404 | 当前由平台分享网关限制访问；正式上线确认网关策略或增加鉴权 |
+| WB-15 | P3 | 观察 | Windows 下端口被占用未导致启动失败（双绑定），与 Linux 行为可能不同 | 在 Linux/WorkBuddy 复测；必要时启动前显式探测端口占用 |
+
+## 7. 后续开发优先级（对应清单 §13）
+
+1. WP-0 平台结论回写：已补充授权头、代理头、健康检查、持久化观察；待补平台 Secret、SSE 长连接与持久卷确认。
+2. WP-1：启动失败矩阵、PostgreSQL 并发迁移/租约/额度/限流原子性已完成；日/小时流量统计、基础告警评估、运维事件尚未实现。
+3. WP-2 协议兼容层（Responses/Anthropic/Gemini/Ollama/Azure）尚未开始。
+4. WP-3～WP-5（调度规则与策略继承、治理快照/S3 归档、容量与校准实验）尚未开始。
+
+## 8. 第二轮问题清单处理结果（2026-12-21 下午）
+
+### 8.1 新增/修复问题单
+
+| 编号 | 级别 | 状态 | 标题与处理 |
+|---|---|---|---|
+| WB-16 | P1 | 已修复 | `/v1/models` 返回裸数组（`[...]`），OpenAI SDK `models.list()` 解析报错 `'list' object has no attribute '_set_private_attributes'`。已改为标准信封 `{"object":"list","data":[...]}`；部署后实测 OpenAI SDK `models.list()` 返回 2 个模型 |
+| WB-17 | P1 | 已修复 | 上游流式未返回 usage 分片时，`[DONE]` 前没有携带额度/`x_relay` 的收尾分片。已改为在 `[DONE]` 前补发 `choices: []` 兼容分片（含 `quota_used`/`quota_limit`），并始终输出 `[DONE]`；本地 OpenAI SDK 流式已验证 `quota_used=25` |
+| WB-18 | P0 | 已修复 | 真实 PostgreSQL 并发记账出现唯一键冲突（IntegrityError）与丢更新（读改写竞态）。已改为原子 `UPDATE used_tokens = ...` + 冲突时嵌套事务插入回退；60 次并发记账结果精确为 180 tokens / 60 次请求 |
+| WB-19 | P0 | 已修复 | 真实 PostgreSQL 并发限流超发（限额 5，20 并发实测放行 9 次）。PostgreSQL 增加按桶 `pg_advisory_xact_lock` 事务锁，SQLite 增加进程内锁串行化；修复后 20 并发精确放行 5 次 |
+| WB-20 | P0（安全） | 已修复 | 实测访问日志含客户端 `?key=ork_...` 明文令牌（以及 Bearer/`sk-or-v1-` 模式）。已在 JSON 日志格式化层统一脱敏查询参数 key/token/sharecode、Bearer 与 `ork_`/`sk-or-v1-` 令牌；实测日志 `log_contains_token=False`、`log_contains_upstream_key=False`、`log_contains_query_token=False`，9/9 行为结构化 JSON |
+| WB-21 | P2 | 观察 | 单实例 SQLite 本地 mock 压测吞吐约 14–15 RPS，并发从 10 升到 50 时 P95 从 0.88s 升至 4.68s（同步提交串行化影响）；正式容量需评估（可考虑 PostgreSQL、降低 SQLite 同步级别或减少每请求事务数） |
+
+### 8.2 PostgreSQL 多实例验证（Docker PostgreSQL 16，端口 55432，临时库，测后清理）
+
+- 并发迁移：两个进程/线程同时 `migrate()` 无报错，`schema_migrations` 精确为 `0001_initial` + `0002_wp1_indexes`，无重复建表。
+- 租约与槽位：实例 A 持有租约时实例 B 获取失败；A 过期后 B 成功接管；双实例共享 `RELAY_UPSTREAM_MAX_CONCURRENCY=2` 时第三个槽位返回 503；槽位释放后可获取；结束后 `relay_locks` 无 `upstream:slot:%` 残留。
+- 双实例 HTTP 实测（两个 Uvicorn 共用一个临时库 + 延迟 mock 上游）：注册/刷新后实例 B 立即可见 2 个模型；8 个并发请求分布到两个实例，2 个成功（两个实例各 1 个）、6 个在等待超时后返回 503；mock 记录上游最大在途 `max_active=2`，结束后两实例 `relay_upstream_queue_active=0`、`relay_locks` 槽位残留为 0。
+- 测试已固化为 `tests/integration/test_postgres.py`（设置 `TEST_DATABASE_URL` 时运行，否则自动跳过）。
+
+### 8.3 本地负载与稳定性（单实例 SQLite + 受控 mock 上游，测试后清理）
+
+| 场景 | 结果 |
+|---|---|
+| 10 并发 × 100 请求 | 100/100 成功（200）；P50=605ms，P95=877ms，P99=1165ms；15.6 RPS |
+| 20 并发 × 100 请求 | 100/100 成功；P50=1358ms，P95=1968ms，P99=2211ms；14.3 RPS |
+| 50 并发 × 100 请求 | 100/100 成功；P50=2901ms，P95=4681ms，P99=5575ms；14.1 RPS |
+| 100 条 SSE 流（取消 50 条首包后） | 100/100 HTTP 200；50 条完整流全部收到 `[DONE]`；无错误；`relay_upstream_queue_active=0`，`relay_locks` 槽位残留 0 |
+| 120 秒短稳（并发 20 批） | 1740 请求全部 200；P95=1395ms；进程 RSS 4.4→4.4 MB（psutil 读数无增长趋势）；SQLite 文件 1.42 MB，合计会话 2139 条 |
+
+### 8.4 客户端 SDK 与部署复验
+
+- 本地 OpenAI Python SDK（3.74.1）：`models.list()` 成功、`chat.completions.create` 非流式返回 `pong` 且 `x_relay.quota_used=5`、流式返回 `tok0 tok1 tok2` 且 `quota_used=25`。
+- WorkBuddy 部署复验（重新发布最新代码后）：`/actuator/health`=`{"status":"UP"}`，旧管理员和已签发 Key 仍有效（数据持久化再次验证），`/v1/models` 返回标准信封；OpenAI SDK 配置 `default_headers={"x-relay-api-key": ...}` + 分享 cookie 后 `models.list()` 返回 2 个模型；仅用标准 `Authorization` 的 SDK 仍返回 `AuthenticationError 401`（WB-04）。
+- SQLite 在线备份/恢复：新增 `tests/integration/test_sqlite_backup.py`，使用 `sqlite3.Connection.backup()` 在线备份并 `PRAGMA integrity_check=ok`，恢复到新目录后原用户登录 200。
+- 真实上游再次复测：`z-ai/glm-5.3:free` 直连仍为 429（Decart 临时限流），部署网关非流式仍返回受控 503；因此 WB-07、平台 SSE 60–300 秒与真实聊天成功链路仍待上游恢复后复测。
+- 测试基线更新：`ruff` 通过、`pytest` **57 passed**（含 `TEST_DATABASE_URL` 下 4 项 PostgreSQL 测试；未设置时 53 passed + 4 skipped）、`compileall` 通过、`pip check` 无破损依赖。
+
+### 8.5 仍未关闭事项
+
+- WB-07 真实上游聊天/流式 200 与平台 SSE 长连接实测（上游 429 阻断）。
+- WB-08 平台 Secret 注入与移除 `.env` 上传。
+- WB-09 平台持久卷 SLA/备份策略确认。
+- WB-06 平台可信代理 CIDR 与真实客户端 IP 透传规范。
+- WB-11 剩余：平台侧 30–60 分钟长稳与平台实例资源限制实测。
+
+## 9. 第三轮问题清单处理结果（2026-12-21 下午）
+
+### 9.1 新增/修复与验证
+
+| 编号 | 级别 | 状态 | 标题与处理 |
+|---|---|---|---|
+| WB-22 | P1 | 已修复 | 健康探测冷却误用 `models.updated_at`（模型刷新/启动也会更新），导致刚刷新或刚启动时探测被误跳过最长 15 分钟。新增 migration `0003_wp1_health_probe_timestamp` 为 `models` 增加 `last_probed_at`，刷新不再重置冷却、仅探测成功后记录探测时间；新增回归测试 `test_health_probe_cooldown_uses_last_probe_time_not_catalog_refresh` |
+| WB-15 | P3 | 已验证 | Windows 下以独占方式占用 `0.0.0.0:18084` 后启动应用：进程退出码 3，日志含 `address already in use`/`10048`，错误输出不含测试密钥；端口冲突场景通过 |
+| WB-13 | P1 | 进一步完成 | 新增 `scripts/backup_sqlite.py`（在线 `sqlite3.backup()`、`integrity_check`、保留份数轮转）与 `scripts/restore_sqlite.py`（备份完整性校验、无 `--yes` 拒绝覆盖、覆盖前自动保存 `.pre-restore-*.bak`、清理 `-wal/-shm`）；CLI 备份→恢复→登录测试通过 |
+| WB-21 | P2 | 已缓解 | 新增 `RELAY_SQLITE_SYNCHRONOUS=FULL|NORMAL`（默认 `FULL` 保持最高持久性）。同环境 50 并发 100 请求基准：`FULL` 15.1 RPS / P95 3983ms，`NORMAL` 42.9 RPS / P95 1905ms（约 2.8 倍吞吐）；部署默认仍为 `FULL`，容量不足时可评估切换 `NORMAL`（WAL 模式下应用崩溃安全，仅极端断电可能丢失最后事务） |
+| WB-12 | P2 | 已验证（平台） | 部署环境已开启 `RELAY_HEALTH_PROBE_ENABLED=true`（初始延迟 10s、间隔 300s、冷却 900s）。平台实测首次探测已执行：`relay_model_health_probes_total{model="z-ai/glm-5.3:free",result="false"} 1` 与 `~z-ai/glm-latest:free` 同；因上游 429 健康分降为 0（服务仍可用、候选不按健康分过滤）；重发布后 15 分钟冷却内不再重复探测，冷却跨重启生效 |
+| WB-04 | P0 | 诊断闭环（待平台） | 重新检查平台传入的全部请求头：网关仅提供固定注入的 `Authorization`（长度 54、无客户端原值），不存在原始 Authorization 透传头；标准 Authorization SDK 在平台仍 401，`x-relay-api-key` 兼容头方案为当前唯一可行路径 |
+| WB-06 | P1 | 诊断补充 | 平台传入链路示例：`X-Forwarded-For: <客户端自填>, 客户端出口IP, 客户端出口IP, <平台边缘代理>, 10.137.x.x`，`X-Real-IP` 为平台网关内网 IP；边缘代理公网 IP 会变化（已观察到 154.8.143.144、82.157.30.58），无法给出稳定 `TRUSTED_PROXY_CIDRS`，继续保持 `TRUST_PROXY=false`，需平台提供可信代理规范后再启用 |
+| WB-07 | P1 | 仍阻塞 | 复测直连 `z-ai/glm-5.3:free` 与 `~z-ai/glm-latest:free` 仍为 429（Decart 上游限流），部署网关返回受控 503；真实聊天成功链路与平台 SSE 长连接仍待上游恢复 |
+
+### 9.2 部署复验（第三轮重新发布后）
+
+- WorkBuddy 云应用重新发布成功；`/actuator/health`=`{"status":"UP"}`；旧管理员登录 200、既有 Key 与刷新后的模型目录保留（既有 SQLite 库原地执行 `0003_wp1_health_probe_timestamp` 升级成功）。
+- `/v1/models` 返回标准 OpenAI 信封；健康探测指标在平台可观测；测试基线更新为 **59 passed**（`TEST_DATABASE_URL` 下；未配置时 55 passed + 4 skipped），`ruff`、`compileall`、`pip check` 通过。
+- 新增/变更文件：`app/migrations.py`、`app/db.py`、`app/models/service.py`、`app/maintenance.py`、`app/config.py`、`app/main.py`、`.env.example`、`scripts/backup_sqlite.py`、`scripts/restore_sqlite.py`、相应测试与文档。
+
+### 9.3 仍待平台/外部条件
+
+1. WB-07：上游 429 恢复后复测真实非流式/流式 200、平台 60/300 秒 SSE 与代理缓冲。
+2. WB-08：平台 Secret/环境变量注入机制确认，发布包移除 `.env`。
+3. WB-09：平台持久磁盘 SLA 与备份策略确认。
+4. WB-06：平台可信代理 CIDR/真实 IP 透传规范。
+5. WB-11：平台侧 30–60 分钟长稳与实例资源限制实测；健康探测开启后注意 15 分钟冷却与免费 RPM 预算。
+
+## 10. 第四轮：剩余问题清单处理结果（2026-12-21 15:00–15:15）
+
+### 10.1 可立即处理项已闭环
+
+| 编号 | 状态 | 结果与证据 |
+|---|---|---|
+| WB-07 | **已关闭（真实上游成功）** | 扩大中国区可用免费模型白名单后，平台刷新返回 6 个模型：`z-ai/glm-5.3:free`、`nvidia/nemotron-3.5-super-vl:free`、`nvidia/nemotron-3.5-lightning:free`、`~z-ai/glm-latest:free`、`~recursive/flint-latest:free`、`recursive/flint-v1.1:free`。真实非流式：HTTP 200，20.15s，自动切换至 `nvidia/nemotron-3.5-lightning:free`，`switched=true`、`quota_used=88`。真实流式短请求：200 `text/event-stream`，27 事件、`[DONE]`、`x_relay`、额度 176。真实长流 1：42.0s、648 事件、`[DONE]`、正文 2688 字符；真实长流 2：**66.04s、1197 个 SSE 事件、首事件 21.50s、正文 6516 字符、`[DONE]`、`quota_used=4354`**，证明平台未整包缓冲、长连接可保持 >60 秒 |
+| WB-23 | **已修复** | 中国区可用规则原仅含 `z-ai/`、`~z-ai/`，误排除实测在本网络返回 200 的 NVIDIA Nemotron 3.5（lightning / super-vl）与 Recursive Flint；已新增 `CHINA_AVAILABLE_MODEL_IDS` / `CHINA_AVAILABLE_PREFIXES` 白名单并补测试；`google/gemma-*`（429）与降级的 `nvidia/nemotron-3-ultra-*`（400）仍排除 |
+| 平台信息补全 | 已读取 | `/actuator/info` 新增 `runtime` 字段；平台实测 `python=3.11.1`、`implementation=CPython`、`system=Linux`、`pid=10856`、`rssMb=83.73`（首次读取） |
+| WB-11（部分/已扩展） | 已完成 5 分钟级验证 | 本地 5 分钟 soak：**4456 请求全部 200**，14.85 RPS，P50=644ms / P95=944ms / P99=1437ms，`relay_locks` 槽位残留 0，会话 4456 条，SQLite 2.25MB，RSS 4.4→4.5MB 无增长；平台侧 5 分钟探针（19 次采样）：`/actuator/health`、`/actuator/info` 全部 200，PID 保持 10856，uptime 327.8→615.2s，RSS 稳定 89.18MB，外部往返延迟 533–1849ms。30–60 分钟连续观察与平台实例 CPU/内存/磁盘配额仍需平台侧配合或预约更长观察窗口 |
+
+### 10.2 不能仅靠应用侧立即关闭的项（需平台能力或外部资源）
+
+| 编号 | 卡点结论（已核查） | 需要的帮助/可执行下一步 |
+|---|---|---|
+| WB-08 | 本地发布清单（`.workbuddy/applications.yaml`、`.genie` 标记）与发布工具参数均只有应用标识/名称/启动命令等，没有环境变量或 Secret 配置项；上传源码时 `.env` 只能随发布包进入沙箱。已确认 `.env` 被 `.gitignore` 忽略、未进入 Git/日志/报告/测试 | 需要 WorkBuddy 提供“发布应用 Secret/环境变量”配置入口（或运行时可挂载的 Secret 文件）；平台提供后即可删除 `.env` 并轮换密钥。当前替代：保持 `.env` 仅存在于本机、权限收紧、定期轮换密钥，不作为正式生产方案 |
+| WB-09 | 发布工具没有持久化卷/挂载参数；本沙箱多次重发布数据仍在，但第三方部署经验与平台定位均为试用环境、不承诺常驻 SLA，沙箱回收/重建可能丢失数据；应用内 `scripts/backup_sqlite.py` 备份仍在同一沙箱磁盘，无法防沙箱级丢失 | 需要平台确认/提供持久化磁盘 SLA 与备份导出接口，或提供可访问的外部托管 PostgreSQL（应用已支持 PostgreSQL，但默认包因平台预检未包含 `psycopg`，需平台允许安装 `requirements-postgres.txt` 或提供数据库连接注入）；在此之前只能按内部试用环境定位并定期导出备份到沙箱外 |
+| WB-06 | 平台边缘代理公网 IP 会变化（已见 `154.8.143.144`、`82.157.30.58`），无客户端真实 IP 专用头；`X-Forwarded-For` 最左值可被客户端伪造，不能直接信任 | 需要平台提供可信代理 CIDR 列表或经校验的真实客户端 IP 头（并说明优先级/跳数）；拿到后配置 `TRUST_PROXY=true` + `TRUSTED_PROXY_CIDRS` 即可生效，目前保持 `false` 避免伪造绕过 |
+| WB-11（剩余） | 30–60 分钟连续观察需真实时间跨度；平台实例 CPU/内存/磁盘限额无法从应用外部读取，只能读应用进程 RSS | 可预约/安排 30–60 分钟 monitoring（平台探针 + 本地 soak 均可加长），并向平台确认实例资源配额；如需我可继续后台启动 30–60 分钟观察任务 |
+| WB-04（补充） | 再次确认网关仅注入固定 `Authorization`，无原始值透传 | 需要平台允许透传/关闭 Authorization 注入，或接受客户端使用 `x-relay-api-key` 兼容头 |
+
+### 10.3 本轮新增/变更与当前基线
+
+- 代码：`app/models/service.py` 扩充中国区可用模型白名单；`app/api/health.py` 增加 `runtime` 运行信息；新增/更新测试。
+- 测试：`ruff`、`compileall`、`pip check` 通过；`pytest` **60 passed**（含真实 PostgreSQL 4 项；未设置 `TEST_DATABASE_URL` 时 56 passed + 4 skipped）。
+- 部署：最新代码已发布，旧用户/Key/模型数据保留；`/actuator/info` 可读平台 Python 3.11.1；真实非流式/流式/长流均返回 200。
+- 上线建议更新：真实聊天、流式与平台超 60 秒 SSE 已打通，应用侧功能基本就绪；**正式生产仍为 NO-GO**，仅余平台级 Secret 注入、持久化/备份 SLA、代理真实 IP、30–60 分钟长稳与配额确认。完成平台侧对接后可升级为正式 GO。

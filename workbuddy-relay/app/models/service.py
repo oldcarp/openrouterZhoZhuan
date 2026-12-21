@@ -15,6 +15,18 @@ BLOCKED_IDS = {
     "scaledown/toolcall-fast:free",
 }
 
+# 经中国大陆网络实测可直连的免费模型白名单（2026-12-21 验证返回 200）
+CHINA_AVAILABLE_MODEL_IDS = {
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+}
+CHINA_AVAILABLE_PREFIXES = (
+    "z-ai/",
+    "~z-ai/",
+    "~recursive/",
+    "recursive/",
+)
+
 DEFAULT_MODELS: list[dict[str, Any]] = [
     {
         "id": "z-ai/glm-5.3:free",
@@ -63,6 +75,12 @@ DEFAULT_MODELS: list[dict[str, Any]] = [
 ]
 
 
+def is_china_available(model_id: str) -> bool:
+    return model_id in CHINA_AVAILABLE_MODEL_IDS or model_id.startswith(
+        CHINA_AVAILABLE_PREFIXES
+    )
+
+
 def parse_openrouter_model(node: dict[str, Any]) -> dict[str, Any]:
     model_id = str(node.get("id") or "")
     architecture = node.get("architecture") or {}
@@ -100,7 +118,7 @@ def parse_openrouter_model(node: dict[str, Any]) -> dict[str, Any]:
         "priority": priority,
         "tier": None,
         "health_score": 100.0,
-        "china_available": model_id.startswith("z-ai/") or model_id.startswith("~z-ai/"),
+        "china_available": is_china_available(model_id),
         "updated_at": utc_now_ms(),
         "rate_limited_until": None,
         "rate_limit_count": 0,
@@ -172,6 +190,7 @@ class ModelService:
                 model["priority"] = previous["priority"]
                 model["enabled"] = previous["enabled"]
                 model["health_score"] = previous["health_score"]
+                model["last_probed_at"] = previous["last_probed_at"]
                 model["rate_limited_until"] = previous["rate_limited_until"]
                 model["rate_limit_count"] = previous["rate_limit_count"]
             model["updated_at"] = utc_now_ms()
@@ -207,13 +226,12 @@ class ModelService:
                 .values(rate_limited_until=None, updated_at=utc_now_ms())
             )
 
-    def update_health(self, model_id: str, health_score: float) -> None:
+    def update_health(self, model_id: str, health_score: float, mark_probed: bool = False) -> None:
+        values = {"health_score": health_score, "updated_at": utc_now_ms()}
+        if mark_probed:
+            values["last_probed_at"] = utc_now_ms()
         with self.database.engine.begin() as conn:
-            conn.execute(
-                MODELS.update()
-                .where(MODELS.c.id == model_id)
-                .values(health_score=health_score, updated_at=utc_now_ms())
-            )
+            conn.execute(MODELS.update().where(MODELS.c.id == model_id).values(**values))
 
     def update_enabled(self, model_id: str, enabled: bool) -> dict[str, Any]:
         with self.database.engine.begin() as conn:
@@ -286,6 +304,7 @@ class ModelService:
                 updated_at=int(model.get("updated_at") or utc_now_ms()),
                 rate_limited_until=model.get("rate_limited_until"),
                 rate_limit_count=int(model.get("rate_limit_count") or 0),
+                last_probed_at=model.get("last_probed_at"),
             )
         )
 
@@ -312,6 +331,7 @@ class ModelService:
             "updated_at": row["updated_at"],
             "rate_limited_until": row["rate_limited_until"],
             "rate_limit_count": row["rate_limit_count"] or 0,
+            "last_probed_at": row["last_probed_at"],
         }
 
     @staticmethod

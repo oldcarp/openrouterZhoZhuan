@@ -23,6 +23,12 @@ class FakeStream:
         finally:
             await self.aclose()
 
+    async def probe(self, model_id: str) -> bool:
+        self.probe_calls.append(model_id)
+        if self.probe_results:
+            return self.probe_results.pop(0)
+        return True
+
     async def aclose(self) -> None:
         self.closed = True
 
@@ -33,12 +39,15 @@ class FakeProvider:
         models: list[dict] | None = None,
         chat_queue: list[dict | Exception] | None = None,
         stream_queue: list[list[str] | Exception] | None = None,
+        probe_results: list[bool] | None = None,
     ) -> None:
         self.models = models or []
         self.chat_queue = list(chat_queue or [])
         self.stream_queue = list(stream_queue or [])
+        self.probe_results = list(probe_results or [])
         self.chat_calls: list[tuple[str, dict]] = []
         self.stream_calls: list[tuple[str, dict]] = []
+        self.probe_calls: list[str] = []
         self.closed = False
 
     async def fetch_models(self) -> list[dict]:
@@ -62,6 +71,12 @@ class FakeProvider:
             raise value
         return FakeStream(value)
 
+    async def probe(self, model_id: str) -> bool:
+        self.probe_calls.append(model_id)
+        if self.probe_results:
+            return self.probe_results.pop(0)
+        return True
+
     async def aclose(self) -> None:
         self.closed = True
 
@@ -71,6 +86,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         "runtime_mode": "test",
         "data_dir": tmp_path,
         "relay_refresh_enabled": False,
+        "relay_background_tasks_enabled": False,
         "relay_rate_limit_ip_rpm": 1000,
         "relay_rate_limit_global_rpm": 1000,
         "relay_429_backoff_ms": 0,
@@ -78,6 +94,12 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
     }
     values.update(overrides)
     return Settings(**values)
+
+
+@pytest.fixture(autouse=True)
+def isolate_working_directory(monkeypatch, tmp_path: Path) -> None:
+    # 避免开发机上的 .env 影响测试配置解析
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture

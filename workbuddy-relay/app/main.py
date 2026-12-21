@@ -8,12 +8,15 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from .api import admin, auth, chat, health, models, sessions, switches
+from .api import admin, admin_audit, admin_sessions, auth, chat, health, models, sessions, switches
+from .audit import ManagementAuditService
 from .auth import AuthService
 from .config import Settings
+from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
 from .errors import install_exception_handlers
 from .logging_config import configure_logging
+from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .provider.openrouter import OpenRouterClient
@@ -35,7 +38,7 @@ def create_app(
     configure_logging(settings.log_level)
 
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    database = Database(settings.sqlalchemy_url())
+    database = Database(settings.sqlalchemy_url(), settings.relay_sqlite_synchronous)
     database.migrate()
 
     auth_service = AuthService(database, settings)
@@ -44,8 +47,24 @@ def create_app(
     provider_client = provider or OpenRouterClient(settings)
     quota_service = QuotaService(database, settings)
     metrics = RelayMetrics()
+    locks = LeaseLockManager(database)
+    upstream_gate = UpstreamRequestGate(
+        locks=locks,
+        metrics=metrics,
+        max_concurrency=settings.relay_upstream_max_concurrency,
+        slot_lease_ms=settings.relay_upstream_slot_lease_ms,
+        wait_ms=settings.relay_upstream_queue_wait_ms,
+    )
+    audit_service = ManagementAuditService(database)
     rate_limiter = RateLimiter(database, settings, metrics)
     session_service = SessionService(database, settings)
+    maintenance_service = MaintenanceService(
+        settings=settings,
+        models=model_service,
+        sessions=session_service,
+        locks=locks,
+        metrics=metrics,
+    )
     relay_service = RelayService(
         database=database,
         settings=settings,
@@ -54,6 +73,7 @@ def create_app(
         sessions=session_service,
         metrics=metrics,
         provider=provider_client,
+        upstream_gate=upstream_gate,
     )
     services = Services(
         settings=settings,
@@ -66,24 +86,38 @@ def create_app(
         sessions=session_service,
         metrics=metrics,
         relay=relay_service,
+        locks=locks,
+        upstream_gate=upstream_gate,
+        audit=audit_service,
+        maintenance=maintenance_service,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        refresh_task: asyncio.Task | None = None
-        if (
-            settings.relay_refresh_enabled
-            and settings.openrouter_api_key.strip()
-            and settings.relay_refresh_interval_seconds > 0
-        ):
-            refresh_task = asyncio.create_task(_refresh_loop(services))
+        background_tasks: list[asyncio.Task] = []
+        if settings.relay_background_tasks_enabled:
+            if (
+                settings.relay_refresh_enabled
+                and settings.openrouter_api_key.strip()
+                and settings.relay_refresh_interval_seconds > 0
+            ):
+                background_tasks.append(asyncio.create_task(_refresh_loop(services)))
+            if (
+                settings.relay_health_probe_enabled
+                and settings.openrouter_api_key.strip()
+                and settings.relay_health_probe_interval_seconds > 0
+            ):
+                background_tasks.append(asyncio.create_task(_health_probe_loop(services)))
+            if settings.relay_session_cleanup_enabled:
+                background_tasks.append(asyncio.create_task(_session_maintenance_loop(services)))
         try:
             yield
         finally:
-            if refresh_task is not None:
-                refresh_task.cancel()
+            for task in background_tasks:
+                task.cancel()
+            for task in background_tasks:
                 with contextlib.suppress(asyncio.CancelledError):
-                    await refresh_task
+                    await task
             if hasattr(provider_client, "aclose"):
                 await provider_client.aclose()
             database.dispose()
@@ -102,13 +136,36 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(switches.router)
     app.include_router(admin.router)
+    app.include_router(admin_audit.router)
+    app.include_router(admin_sessions.router)
     return app
 
 
 async def _refresh_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
     while True:
-        await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
         try:
-            await services.models.refresh(services.provider)
+            await services.maintenance.refresh_models(services.provider)
         except Exception:
             logger.exception("scheduled model refresh failed")
+        await asyncio.sleep(services.settings.relay_refresh_interval_seconds)
+
+
+async def _health_probe_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_health_probe_initial_delay_seconds)
+    while True:
+        try:
+            await services.maintenance.probe_models(services.provider)
+        except Exception:
+            logger.exception("scheduled model health probe failed")
+        await asyncio.sleep(services.settings.relay_health_probe_interval_seconds)
+
+
+async def _session_maintenance_loop(services: Services) -> None:
+    await asyncio.sleep(services.settings.relay_session_cleanup_initial_delay_seconds)
+    while True:
+        try:
+            services.maintenance.maintain_sessions()
+        except Exception:
+            logger.exception("scheduled session maintenance failed")
+        await asyncio.sleep(services.settings.relay_session_cleanup_interval_seconds)

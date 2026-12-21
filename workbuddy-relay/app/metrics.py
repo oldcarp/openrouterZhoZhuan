@@ -45,6 +45,17 @@ class RelayMetrics:
             "Active upstream requests in this process",
             registry=self.registry,
         )
+        self.upstream_queue_rejected = Counter(
+            "relay_upstream_queue_rejected_total",
+            "Upstream requests rejected because shared concurrency slots were exhausted",
+            registry=self.registry,
+        )
+        self.model_health_probes = Counter(
+            "relay_model_health_probes_total",
+            "Model health probe results",
+            ["model", "result"],
+            registry=self.registry,
+        )
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

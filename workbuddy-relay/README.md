@@ -6,6 +6,8 @@
 
 当前开发进度、已知限制和后续工作包见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
+WorkBuddy 侧交接开发与测试清单见 [WORKBUDDY_DEV_TEST_CHECKLIST.md](WORKBUDDY_DEV_TEST_CHECKLIST.md)。
+
 ## 当前进度
 
 已完成“核心网关垂直切片”：
@@ -21,8 +23,13 @@
 - `x_relay`、按 API Key 日额度和模型用量记账。
 - 会话创建/列表/查询、服务端历史合并、模型溯源落库。
 - 出口 IP/全局/API Key 限流；默认不信任 `X-Forwarded-For`。
+- 共享上游并发闸门：基于 `relay_locks` 的跨实例槽位租约、心跳续期与队列满 503，断流/异常自动释放。
+- 管理审计：模型启停/优先级/刷新、API Key 创建/吊销、归档恢复/清理统一写 `management_audit`，提供管理员分页筛选接口。
+- 会话归档：透明读取归档会话、续聊自动恢复、后台过期清理与批量归档、归档统计/恢复/清理管理 API。
+- 后台任务：模型刷新、健康探测和会话维护均通过数据库租约互斥；健康探针单并发并带冷却，避免消耗免费 RPM。
+- 真实上游兼容：429 优先采用响应 `Retry-After`，再回退配置退避时间。
 
-后续按主方案继续迁移：Responses/Anthropic/Gemini/Ollama/Azure、管理策略与调度规则、审计/治理/快照/归档、容量预测与校准实验、PostgreSQL 集成测试和 WorkBuddy 现场探测。
+后续按主方案继续迁移：Responses/Anthropic/Gemini/Ollama/Azure、策略与调度评分、流量/治理/快照/容量/校准、PostgreSQL 集成测试、旧数据 ETL 和 WorkBuddy 现场探测。
 
 ## 本地启动
 
@@ -49,16 +56,18 @@ cp .env.example .env
 python -m app
 ```
 
-默认监听 `0.0.0.0:8080`，需要保持单实例 SQLite 时使用 `DATA_DIR` 持久化目录；多实例或 WorkBuddy 无持久磁盘时必须配置 `DATABASE_URL`（PostgreSQL 自动使用 `psycopg`）。
+默认监听 `0.0.0.0:8080`，需要保持单实例 SQLite 时使用 `DATA_DIR` 持久化目录；多实例或 WorkBuddy 无持久磁盘时必须配置 `DATABASE_URL`（PostgreSQL 自动使用 `psycopg`，需额外执行 `python -m pip install -r requirements-postgres.txt`，该驱动不包含在默认发布依赖中）。
 
 ## WorkBuddy 发布参数
 
 - 项目根目录：`workbuddy-relay/`
 - 安装命令：`python -m pip install --no-cache-dir -r requirements.txt`
 - 启动命令：`python -m app`
-- 健康检查：`/healthz`
+- 健康检查：`/healthz`（WorkBuddy 网关会返回平台探测体 `{"code":200,"msg":"Health Checked","data":"Pod alive"}`；应用自身状态可查 `/actuator/health`）
 - 必须注入：`OPENROUTER_API_KEY`、`RELAY_ADMIN_USERNAME`，以及 `DATABASE_URL` 或显式 `RELAY_ALLOW_SQLITE_PRODUCTION=true + 持久 DATA_DIR`
 - 生产默认：入口 IP 限流 `20 RPM`、匿名回环关闭、归档 `local`；WorkBuddy 边缘 TLS/转发头需在阶段 0 实测并配置 `TRUST_PROXY`/`TRUSTED_PROXY_CIDRS`。
+- **WorkBuddy 平台网关注意**：网关会向内网注入自身的 `Authorization: Bearer ...` 头并覆盖客户端原值；调用 `/v1/**` 时请通过 `x-relay-api-key`（或 `x-api-key` / `api-key` / `x-goog-api-key` / 查询参数 `key`）传入转发密钥，兼容头优先级高于 `Authorization`。本地/其他平台仍可直接使用 `Authorization: Bearer ork_...`。
+- 2026-12-21 平台探测与测试结果见 [WORKBUDDY_TEST_REPORT_2026-12-21.md](WORKBUDDY_TEST_REPORT_2026-12-21.md)。
 
 ## 已实现入口
 
@@ -71,6 +80,8 @@ python -m app
 - `POST/GET /v1/sessions`、`GET /v1/sessions/{id}`
 - `GET /v1/switches`
 - `GET /v1/admin/models`、enable/disable/priority
+- `GET /v1/admin/audit`
+- `GET /v1/admin/sessions/archived`、`/stats`、`/{id}`、`/{id}/restore`、`/cleanup`
 
 ## 测试与检查
 
@@ -80,4 +91,7 @@ python -m app
 .\.venv\Scripts\python.exe -m compileall -q app
 ```
 
-当前 19 项测试通过，覆盖生产配置、数据库迁移冲突、鉴权/角色/Key 哈希、模型刷新过滤、非流式与流式失败切换、额度与会话、切换审计、IP 转发头防护、OpenRouter 客户端解析。
+当前 60 项测试通过（未配置 `TEST_DATABASE_URL` 时 56 passed + 4 skipped），覆盖生产配置与启动失败矩阵、数据库迁移冲突与 0001→0003 升级（含 `0003_wp1_health_probe_timestamp`）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
+
+SQLite 容量相关：默认 `RELAY_SQLITE_SYNCHRONOUS=FULL`；高并发场景可设为 `NORMAL`（WAL 模式下实测吞吐约提升 2.8 倍，极端断电可能丢失最后事务）。备份恢复脚本：`python scripts/backup_sqlite.py --source data/relay.db --output-dir backups`，恢复前须停止服务并追加 `--yes`：`python scripts/restore_sqlite.py --backup <file> --target data/relay.db --yes`。
+

@@ -96,6 +96,7 @@ MODELS = Table(
     Column("updated_at", BigInteger, nullable=False),
     Column("rate_limited_until", BigInteger, nullable=True),
     Column("rate_limit_count", Integer, nullable=True, default=0),
+    Column("last_probed_at", BigInteger, nullable=True),
 )
 
 SESSIONS = Table(
@@ -130,6 +131,8 @@ ARCHIVED_SESSIONS = Table(
     Column("expires_at", BigInteger, nullable=True),
     Column("archived_at", BigInteger, nullable=False),
     Index("idx_archived_sessions_user", "user_id"),
+    Index("idx_archived_sessions_expires", "expires_at"),
+    Index("idx_archived_sessions_archived_at", "archived_at"),
 )
 
 API_KEY_QUOTAS = Table(
@@ -180,6 +183,10 @@ MANAGEMENT_AUDIT = Table(
     Column("target_type", String(32), nullable=False),
     Column("target_id", String(128), nullable=True),
     Column("detail_json", Text, nullable=True),
+    Index("idx_management_audit_time", "created_at"),
+    Index("idx_management_audit_actor", "actor_user_id"),
+    Index("idx_management_audit_action", "action"),
+    Index("idx_management_audit_target", "target_type", "target_id"),
 )
 
 RELAY_LOCKS = Table(
@@ -188,6 +195,7 @@ RELAY_LOCKS = Table(
     Column("lock_key", String(191), primary_key=True),
     Column("owner_id", String(191), nullable=False),
     Column("expires_at", BigInteger, nullable=False),
+    Index("idx_relay_locks_expires", "expires_at"),
 )
 
 RELAY_RATE_LIMIT_EVENTS = Table(
@@ -224,8 +232,9 @@ LEGACY_TABLES = {
 
 
 class Database:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, sqlite_synchronous: str = "FULL") -> None:
         connect_args: dict[str, Any] = {}
+        self.sqlite_synchronous = sqlite_synchronous.upper()
         if url.startswith("sqlite:"):
             connect_args = {"check_same_thread": False, "timeout": 5}
         self.engine: Engine = create_engine(
@@ -237,13 +246,16 @@ class Database:
         if url.startswith("sqlite:"):
             event.listen(self.engine, "connect", self._configure_sqlite)
 
-    @staticmethod
-    def _configure_sqlite(dbapi_connection: Any, _connection_record: Any) -> None:
+    def _configure_sqlite(self, dbapi_connection: Any, _connection_record: Any) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA busy_timeout=5000")
             cursor.execute("PRAGMA foreign_keys=ON")
+            synchronous = self.sqlite_synchronous
+            if synchronous not in ("FULL", "NORMAL"):
+                synchronous = "FULL"
+            cursor.execute(f"PRAGMA synchronous={synchronous}")
         finally:
             cursor.close()
 

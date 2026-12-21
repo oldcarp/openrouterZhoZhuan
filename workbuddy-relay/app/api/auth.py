@@ -65,12 +65,24 @@ def login(
 def create_key(
     body: CreateKeyRequest, identity: IdentityDep, services: ServicesDep
 ) -> dict[str, Any]:
-    return services.auth.issue_key(
+    issued = services.auth.issue_key(
         identity.user_id,
         body.name,
         body.expiresAt,
         body.rateLimitRpm,
     )
+    services.audit.record(
+        identity,
+        "api_key.create",
+        "API_KEY",
+        issued["apiKeyId"],
+        {
+            "name": body.name,
+            "expiresAt": body.expiresAt,
+            "rateLimitRpm": body.rateLimitRpm,
+        },
+    )
+    return issued
 
 
 @router.get("/keys")
@@ -88,4 +100,11 @@ def list_keys(identity: IdentityDep, services: ServicesDep) -> dict[str, Any]:
 @router.delete("/keys/{key_id}")
 def revoke_key(key_id: str, identity: IdentityDep, services: ServicesDep) -> dict[str, Any]:
     services.auth.revoke_key(identity.user_id, key_id)
+    services.audit.record(
+        identity,
+        "api_key.revoke",
+        "API_KEY",
+        key_id,
+        {"enabled": False},
+    )
     return {"id": key_id, "enabled": False}

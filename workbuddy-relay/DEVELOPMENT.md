@@ -2,16 +2,17 @@
 
 - 更新日期：2026-12-21
 - 分支基线：`master`
-- 当前阶段：阶段 0 脚手架完成，阶段 1 核心网关垂直切片已落地
+- 当前阶段：阶段 0 脚手架完成，阶段 1 核心网关与 WP-1 核心运行能力已落地
 - 技术栈：Python 3.11+ / FastAPI / Uvicorn / httpx / SQLAlchemy Core / SQLite / PostgreSQL
 - 设计总纲：[WORKBUDDY_REWRITE_PLAN.md](../WORKBUDDY_REWRITE_PLAN.md)
 - 运行说明：[README.md](README.md)
+- WorkBuddy 交接测试清单：[WORKBUDDY_DEV_TEST_CHECKLIST.md](WORKBUDDY_DEV_TEST_CHECKLIST.md)
 
 ---
 
 ## 1. 当前结论
 
-Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 Uvicorn 服务，完成注册、API Key 鉴权、模型刷新、中国区过滤、OpenAI Chat 非流式/SSE 流式、失败切换、额度、会话、切换审计和基础管理模型接口。
+Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 Uvicorn 服务，完成注册、API Key 鉴权、模型刷新、中国区过滤、OpenAI Chat 非流式/SSE 流式、失败切换、额度、会话、切换审计、基础管理模型接口，并补齐共享并发槽位、管理审计、会话归档、健康探测与租约互斥后台任务。
 
 本轮目标不是一次性平铺旧 Java 的 32 个 Controller，而是先建立一条可运行、可测试、可继续扩展的核心垂直链路。当前实现可以用于后续协议适配、管理治理、PostgreSQL 集成测试和 WorkBuddy 现场探测，但**尚未达到旧服务完整功能等价，也尚未部署到 WorkBuddy 云端**。
 
@@ -24,7 +25,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `app/__main__.py` 读取 `PORT` 并使用 Uvicorn 启动单端口应用。
 - `app/main.py` 提供 `create_app()` 工厂，测试和设备依赖可注入替身上游。
 - 结构化 JSON 日志：`app/logging_config.py`。
-- 优雅停机时关闭刷新任务、httpx 连接池和数据库连接。
+- 优雅停机时取消并等待刷新、健康探测和会话维护任务，关闭 httpx 连接池和数据库连接。
 - 工作目录自动创建 `DATA_DIR`，解决首次启动 SQLite 目录不存在的问题。
 
 ### 2.2 配置与生产守卫
@@ -37,7 +38,9 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - IP/全局入口限流、上游超时、429 退避
 - 匿名 Ollama 回环、未知模型自动路由
 - 本地/S3 归档开关
-- 会话、额度、模型刷新周期
+- 会话、额度、模型刷新周期、归档/清理周期和健康探测周期
+- 共享上游槽位与协调租约：`RELAY_UPSTREAM_MAX_CONCURRENCY`、`RELAY_UPSTREAM_QUEUE_WAIT_MS`、`RELAY_COORDINATION_LEASE_MS`、`RELAY_UPSTREAM_SLOT_LEASE_MS`
+- 后台任务总开关及刷新/健康探测/会话清理独立开关与初始延迟
 - `BUSINESS_TIMEZONE`、代理白名单、日志级别
 
 生产模式会拒绝：
@@ -53,15 +56,15 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 `app/db.py`、`app/migrations.py` 已实现：
 
 - SQLAlchemy Core 表结构，支持 `sqlite:///` 与 `postgresql+psycopg://`。
-- `schema_migrations` 版本记录，当前 migration：`0001_initial`。
+- `schema_migrations` 版本记录，当前 migration：`0001_initial`、`0002_wp1_indexes`、`0003_wp1_health_probe_timestamp`。
 - PostgreSQL 启动时使用 advisory lock 串行执行 migration。
 - SQLite 自动启用 WAL、`busy_timeout=5000` 和外键。
 - 检测到旧 Java 表但无 `schema_migrations` 时拒绝启动，避免误写旧数据库。
 
 当前已**定义**的表：
 
-- 已实际读写：`users`、`api_keys`、`models`、`sessions`、`api_key_quotas`、`model_switches`、`relay_rate_limit_events`。
-- 已定义 schema、业务逻辑待后续阶段：`archived_sessions`、`management_audit`、`relay_locks`。
+- 已实际读写：`users`、`api_keys`、`models`、`sessions`、`archived_sessions`、`api_key_quotas`、`model_switches`、`management_audit`、`relay_locks`、`relay_rate_limit_events`。
+- 已为归档清理、管理审计查询和租约过期清理补充索引。
 - 尚未迁移：策略、调度规则、日/小时流量、运维事件、运行指标、治理快照/归档对象、校准实验/计划等表。
 
 存储格式约定：
@@ -110,7 +113,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 
 - `POST /v1/chat/completions` 非流式与 `stream=true` SSE。
 - 显式模型校验、自动路由、文本/视觉识别、tools/reasoning 能力过滤。
-- 上游 429：冷却 + 单次重试 + 后续切换。
+- 上游 429：优先采用响应 `Retry-After`，否则使用配置退避；冷却 + 单次重试 + 后续切换。
 - 上游 403 区域限制：记录切换并尝试同池备用模型。
 - 上游 4xx 参数/鉴权错误：不重试、不切换。
 - 超时、连接失败、5xx：切换候选。
@@ -123,6 +126,7 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 ### 2.7 会话、额度与限流
 
 - `app/sessions.py` 已实现会话创建、列表、查询、服务端历史合并、用户隔离和助手消息模型溯源。
+- 会话透明读取归档记录、续聊自动恢复到主表、过期清理和批量归档；管理员可分页、查看统计、恢复和 dry-run/实际清理归档会话。
 - `POST/GET /v1/sessions`、`GET /v1/sessions/{id}`。
 - `app/quota.py` 已实现按 Key、业务日期、模型的额度记录和总用量查询。
 - 请求前预估 token 额度检查，完成后按 usage 或正文估算记账。
@@ -136,8 +140,21 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - `GET /actuator/health`
 - `GET /actuator/info`（artifact/name/version）
 - `GET /actuator/prometheus`
-- 已暴露指标：入口请求、聊天结果、限流、上游尝试、模型切换、当前上游活跃 gauge。
+- 已暴露指标：入口请求、聊天结果、限流、上游尝试、模型切换、当前上游活跃 gauge、并发队列拒绝计数、模型健康探测结果。
 
+### 2.9 并发协调与后台任务
+
+- `app/coordination.py` 基于 `relay_locks` 实现跨实例短租约：过期接管、owner 校验、释放、过期清理与异步心跳续期。
+- `UpstreamRequestGate` 使用 `upstream:slot:*` 共享槽位约束所有实例合计上游并发；等待超时返回 503 并记录拒绝指标。
+- 非流式、流式首包和完整 SSE 生命周期都持有槽位；正常结束、异常、取消和断流均通过响应级 `finally` 幂等释放槽位及上游连接。
+- 模型刷新、健康探测、会话维护均先获取独立任务租约，避免多实例重复执行。
+
+### 2.10 管理审计与健康探测
+
+- `app/audit.py` 实现管理审计写入、敏感字段脱敏、条件筛选与分页查询。
+- 已接入审计：`model.disable`、`model.enable`、`model.priority.update`、`model.refresh`、`api_key.create`、`api_key.revoke`、`session.archive.restore`、`session.archive.cleanup`。
+- 新增 `GET /v1/admin/audit`，仅管理员可访问。
+- OpenRouter 客户端新增真实探针请求（`ping`、`max_tokens=1`）；健康探测按上游顺序单并发执行，默认 15 分钟冷却，更新 `health_score` 并记录指标。
 ---
 
 ## 3. 当前验证结果
@@ -156,10 +173,47 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 结果：
 
 - `ruff check`：通过。
-- `pytest`：**19 passed**。
+- `pytest`：**60 passed**（含 `TEST_DATABASE_URL` 下的 4 项真实 PostgreSQL 集成测试；未设置时 56 passed + 4 skipped）。新增 `tests/integration/test_acceptance_checklist.py`、`tests/integration/test_postgres.py`、`tests/integration/test_sqlite_backup.py`、`tests/unit/test_logging_config.py` 与启动失败矩阵。
 - `compileall`：通过。
 - `pip check`：`No broken requirements found.`
-- 测试覆盖：生产配置守卫、数据库迁移/旧库保护、鉴权与角色、Key 哈希、模型刷新过滤、非流式 403/429 切换、400 不切换、流式切换、`x_relay`、额度、会话、切换审计、伪造转发头、OpenRouter 客户端请求解析。
+- 测试覆盖：生产配置守卫与完整失败矩阵、数据库迁移/旧库保护/0001→0002 升级、鉴权与角色、Key 哈希与吊销、登录错误、模型刷新过滤、显式/未知模型策略、能力过滤、非流式 403/429/5xx/超时切换、400/401/流中段失败处理、全候选失败 503、流式切换、无 usage 流式额度收尾分片、`/v1/models` 标准 OpenAI 信封、`x_relay`、额度递增、会话隔离、切换审计权限、凭证头优先级、伪造转发头与右向左 XFF 链解析、OpenRouter 客户端请求解析、共享租约互斥/过期接管/心跳、上游槽位拒绝与流中断释放、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却、Prometheus 指标族、`Retry-After` 解析、日志查询 Key/Bearer/Token 脱敏、SQLite 在线备份恢复，以及真实 PostgreSQL 并发迁移、租约接管、共享槽位、额度与限流并发原子性。
+
+### 3.1.2 问题清单第二轮修复（2026-12-21）
+
+- `/v1/models` 改为 OpenAI 标准信封 `{"object":"list","data":[...]}`，OpenAI Python SDK `models.list()` 通过。
+- 流式上游无 usage 分片时在 `[DONE]` 前补发携带 `x_relay.quota_used/quota_limit` 的兼容分片，并始终输出 `[DONE]`。
+- PostgreSQL 并发额度记账改为原子 UPDATE + 冲突回退插入，修复唯一键冲突与丢更新。
+- PostgreSQL 限流按桶加事务级 advisory lock、SQLite 加进程内锁，修复并发超发。
+- 访问日志脱敏查询参数 `key`、Bearer 头与 `ork_`/`sk-or-v1-` 令牌，日志不再泄露明文 Key。
+- Docker PostgreSQL 16 双实例验证：并发迁移幂等、共享上游并发 ≤2、租约过期接管、槽位无残留。
+- 本地压测（SQLite + mock）：10/20/50 并发各 100 请求全部 200；100 条 SSE 流取消一半无泄漏；120 秒 soak 1740 请求全部 200。
+- SQLite 在线备份恢复测试通过。详细数据与剩余阻断项见 [WORKBUDDY_TEST_REPORT_2026-12-21.md](WORKBUDDY_TEST_REPORT_2026-12-21.md)。
+
+### 3.1.3 问题清单第三轮修复（2026-12-21）
+
+- 健康探测冷却改按 `models.last_probed_at` 计时（migration `0003_wp1_health_probe_timestamp`），修复启动/刷新后探测被误跳过的问题；平台已开启健康探测并通过 `/actuator/prometheus` 观察到探测指标。
+- 部署环境既有 SQLite 数据库原地升级 0003 成功，用户/Key/模型数据保留。
+- 端口被独占占用场景验证：进程退出码 3、报地址占用、日志无密钥泄露。
+- 新增 `scripts/backup_sqlite.py` 与 `scripts/restore_sqlite.py`（完整性校验、`--yes` 确认、覆盖前自动备份、清理 WAL/SHM），CLI 备份/恢复/登录测试通过。
+- 新增 `RELAY_SQLITE_SYNCHRONOUS=FULL|NORMAL`（默认 `FULL`）；50 并发基准 `FULL` 15.1 RPS / P95 3983ms vs `NORMAL` 42.9 RPS / P95 1905ms。
+- 平台请求头复核确认无原始 Authorization 透传，`x-relay-api-key` 为平台唯一可用鉴权方式；平台边缘代理 IP 不固定，暂不能启用 `TRUST_PROXY`。
+
+### 3.1.4 问题清单第四轮修复与实测（2026-12-21）
+
+- 中国区可用模型白名单扩充：经本机中国大陆网络实测返回 200 的 `nvidia/nemotron-3.5-lightning:free`、`nvidia/nemotron-3.5-super-vl:free`、`~recursive/flint-latest:free`、`recursive/flint-v1.1:free` 纳入 `CHINA_AVAILABLE_MODEL_IDS/PREFIXES`（仍排除 `google/gemma-*`、降级的 `nvidia/nemotron-3-ultra-*` 等）；平台刷新返回 6 个模型。
+- `/actuator/info` 增加 `runtime`（Python 版本/实现、系统、pid、uptimeSeconds、rssMb），平台实测为 Python 3.11.1 CPython / Linux。
+- 平台真实上游链路验证通过：真实非流式 200（自动切换到 `nvidia/nemotron-3.5-lightning:free`，`switched=true`、`quota_used=88`）；真实流式 200（`[DONE]`、`x_relay`、额度）；长流实测 66.04 秒、1197 个 SSE 事件、首事件 21.50 秒、6516 字符正文，确认平台不整包缓冲且长连接可保持超过 60 秒。
+- 稳定性补充：本地 5 分钟 soak 4456 请求全部 200（14.85 RPS，P95 944ms，槽位锁残留 0，DB 2.25MB）；平台 5 分钟探针 19 次全部 200、同一 PID、RSS 稳定 89.18MB。
+- 平台侧限制确认：发布清单与工具参数无环境变量/Secret 或持久化卷配置项，WB-08/WB-09/WB-06 需平台提供对应能力。
+
+### 3.1.1 WorkBuddy 平台探测（2026-12-21）
+
+- 已发布 `workbuddy-relay/` 为 WorkBuddy 云应用（http-service），分享链接可用；生产模式守卫通过（SQLite 显式许可 + 本地归档 + 真实 Key）。
+- 发布预检曾因 `requirements.txt` 中的 `psycopg` 判定需要 PostgreSQL 拒绝发布；已将 PostgreSQL 驱动移至 `requirements-postgres.txt` 可选依赖。
+- 网关实测：WorkBuddy 网关会注入并覆盖 `Authorization` 头；服务端已改为兼容头/查询参数优先，平台侧调用使用 `x-relay-api-key`。
+- `/healthz` 由平台网关返回平台探测体，`/actuator/health|info|prometheus` 正常。
+- 多次重发布后 SQLite 数据保留；平台持久卷 SLA、Secret 注入方式、SSE 长连接与真实上游 200 冒烟仍待确认。
+- 完整逐项结果、问题单与 Go/No-Go 建议见 [WORKBUDDY_TEST_REPORT_2026-12-21.md](WORKBUDDY_TEST_REPORT_2026-12-21.md)。
 
 ### 3.2 实际进程端到端验证
 
@@ -176,6 +230,17 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 
 以上验证使用模拟上游，**不等同于真实 OpenRouter Key 验证**。
 
+### 3.3 真实 OpenRouter 冒烟（2026-12-21）
+
+使用临时进程环境注入真实 Key，未写入仓库文件：
+
+- `GET /key`：200；Key 有效，探测时 `limit_remaining=92.401466071`。
+- `GET /models`：200；共 444 个模型，其中 14 个 `:free`，中国区过滤后保留 `z-ai/glm-5.3:free` 与 `~z-ai/glm-latest:free`。
+- 新版应用真实注册与 `/v1/models/refresh`：200。
+- 冒烟期间发现并修复：网关原先忽略 `Retry-After`、固定退避 30 秒；现按响应头 5 秒退避，缺失时才使用配置默认值。
+- 修复后真实非流式冒烟：`model=auto` 返回 200，耗时 9.59 秒，自动切换到 `~z-ai/glm-latest:free`，`switched=true`、`quota_used=49`；因 `max_tokens=32` 被 reasoning token 占满，正文为空但包含 reasoning。
+- 真实流式冒烟：返回 503，耗时 18.2 秒；直接请求上游流式端点同样返回 429（`provider_error_code=overloaded`、`Retry-After: 5`），确认是 Decart 共享池波动而非 SSE 实现问题。
+
 ---
 
 ## 4. 当前已知限制
@@ -187,16 +252,16 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 3. 协议流式合成、工具调用/图片/system 兼容夹具尚未完整迁移。
 4. 调度目前只有优先级/健康/成本/能力过滤，尚未迁移七条可配置评分规则、灰度桶、解释接口。
 5. 尚未实现 `DEFAULT → TENANT → USER → API_KEY` 策略继承。
-6. `relay_upstream_max_concurrency` 配置已存在，但共享并发槽位尚未强制实施；`relay_locks` 目前只有表结构。
-7. 管理审计表已定义，但管理操作尚未统一写 `management_audit`。
-8. 会话归档/过期清理表已定义，但定时归档、恢复和清理逻辑未实现。
-9. 模型健康探针定时任务和每日刷新后台任务中，刷新循环仅有骨架，健康探针未实现。
+6. `relay_locks` 已用于共享上游槽位和后台任务租约，但真实 PostgreSQL 多实例并发竞态仍缺集成测试证明。
+7. 当前已迁移的模型、API Key、归档操作已写 `management_audit`；尚未迁移的管理接口仍需在迁移时补齐审计。
+8. 会话归档、透明读取、续聊恢复、定时归档/过期清理和管理接口已实现，但旧库历史数据 ETL 尚未执行。
+9. 模型刷新、健康探测和会话维护后台循环已实现并带任务租约；治理、告警、校准等后续后台任务尚未迁移。
 10. 日/小时流量、token/cost/latency 画像、容量报告/预测尚未迁移。
 11. 治理报表、清理、趋势、导出、快照、本地/S3 归档、verify/restore-verify、生命周期策略尚未迁移。
 12. 应用内告警评估、运维事件和阈值校准/实验/计划尚未迁移。
 13. SQLite 限流/额度热点路径当前无数据库租约串行化，多实例 PostgreSQL 高并发原子性仍需集成测试和优化。
 14. 尚无 PostgreSQL 真实服务集成测试和旧 SQLite/PostgreSQL 数据 ETL 脚本。
-15. 尚无真实 OpenRouter Key 冒烟、真实 429/超时/连接故障冒烟和负载/内存泄漏测试。
+15. 真实 OpenRouter Key、模型刷新和真实非流式自动切换已通过；上游免费共享池在流式复测时仍返回 429，真实流式成功链路需待上游恢复后复测，真实超时/连接故障和负载测试也尚未执行。
 
 ---
 
@@ -223,20 +288,25 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 
 ### WP-1：补齐阶段 1 核心网关
 
-工作项：
+本轮已完成：
 
-- 用 `relay_locks` 实现上游共享并发槽位与多实例任务租约。
-- 增加管理操作 `management_audit` 写入。
-- 增加模型健康探针、会话过期清理、会话归档/恢复任务。
-- 增加日级流量统计和基础应用内告警评估。
-- 完善 429 冷却、连接超时、PostgreSQL 并发额度和限流的集成测试。
-- 增加完整配置测试和启动失败矩阵。
+- 用 `relay_locks` 实现上游共享并发槽位、心跳续期、过期接管和任务租约。
+- 当前已迁移的管理操作统一写入 `management_audit`，并提供管理员筛选接口。
+- 实现模型健康探针、会话过期清理、会话归档/恢复和每日刷新后台租约。
+- 补齐 429/403/timeout/4xx 自动化测试，并修复真实上游 `Retry-After` 解析。
+- 补充资源配置边界测试，防止并发数、队列等待和归档批次出现非法值。
 
-验收：
+仍需继续：
 
-- 429/403/timeout/连接失败均有自动化测试。
-- 普通用户/管理员权限矩阵完整。
-- 多实例租约互斥和队列槽位测试通过。
+- 日级/小时级流量统计、基础应用内告警评估和运维事件。
+- PostgreSQL 真实服务下多实例租约、额度与限流并发原子性测试。
+- 完整启动失败矩阵（端口、超时、租约、归档和数据库组合）。
+
+验收进展：
+
+- 429/403/timeout/连接失败已有自动化覆盖。
+- 普通用户/管理员权限矩阵已覆盖模型管理、审计和归档接口。
+- 多实例租约互斥、过期接管、心跳保活和共享槽位拒绝测试已通过。
 
 ### WP-2：协议兼容层
 

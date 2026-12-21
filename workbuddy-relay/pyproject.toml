@@ -9,10 +9,12 @@ dependencies = [
   "httpx",
   "pydantic-settings",
   "SQLAlchemy",
-  "psycopg[binary]",
   "bcrypt",
   "prometheus-client",
 ]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -27,10 +27,10 @@ class UpstreamError(Exception):
         return ApiError.upstream(self.message)
 
 
-def classify_upstream(status: int, body: str) -> UpstreamError:
+def classify_upstream(status: int, body: str, retry_after_ms: int = 0) -> UpstreamError:
     normalized = (body or "").lower()
     if status == 429 or "rate limit" in normalized or "rate_limit" in normalized:
-        return UpstreamError(status, "rate_limited", "上游限流", 30_000)
+        return UpstreamError(status, "rate_limited", "上游限流", max(0, retry_after_ms))
     if status == 403 and (
         "not available in your region" in normalized
         or "region" in normalized
@@ -101,7 +101,11 @@ class OpenRouterClient:
         except httpx.HTTPError as exc:
             raise UpstreamError(502, "upstream_error", "上游模型刷新失败") from exc
         if response.status_code >= 400:
-            raise classify_upstream(response.status_code, response.text)
+            raise classify_upstream(
+                response.status_code,
+                response.text,
+                self._retry_after_ms(response.headers.get("retry-after")),
+            )
         payload = response.json()
         return list(payload.get("data") or [])
 
@@ -116,8 +120,25 @@ class OpenRouterClient:
         except httpx.HTTPError as exc:
             raise UpstreamError(502, "upstream_error", "上游连接失败") from exc
         if response.status_code >= 400:
-            raise classify_upstream(response.status_code, response.text)
+            raise classify_upstream(
+                response.status_code,
+                response.text,
+                self._retry_after_ms(response.headers.get("retry-after")),
+            )
         return response.json()
+
+    async def probe(self, model_id: str) -> bool:
+        try:
+            await self.chat(
+                model_id,
+                {
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                },
+            )
+        except UpstreamError:
+            return False
+        return True
 
     async def start_stream(self, model_id: str, payload: dict) -> UpstreamStream:
         body = {**payload, "model": model_id, "stream": True}
@@ -132,9 +153,23 @@ class OpenRouterClient:
             raise UpstreamError(502, "upstream_error", "上游流式连接失败") from exc
         if response.status_code >= 400:
             raw = await response.aread()
+            retry_after_ms = self._retry_after_ms(response.headers.get("retry-after"))
             await response.aclose()
-            raise classify_upstream(response.status_code, raw.decode("utf-8", "replace"))
+            raise classify_upstream(
+                response.status_code,
+                raw.decode("utf-8", "replace"),
+                retry_after_ms,
+            )
         return UpstreamStream(response)
+
+    @staticmethod
+    def _retry_after_ms(value: str | None) -> int:
+        if not value or not value.strip():
+            return 0
+        try:
+            return max(0, int(value.strip())) * 1000
+        except ValueError:
+            return 0
 
     async def aclose(self) -> None:
         await self._client.aclose()

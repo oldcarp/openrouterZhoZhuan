@@ -11,8 +11,11 @@ router = APIRouter(prefix="/v1/models")
 
 
 @router.get("")
-def list_models(identity: IdentityDep, services: ServicesDep) -> list[dict]:
-    return [ModelService.to_api(model) for model in services.models.list_enabled()]
+def list_models(identity: IdentityDep, services: ServicesDep) -> dict:
+    return {
+        "object": "list",
+        "data": [ModelService.to_api(model) for model in services.models.list_enabled()],
+    }
 
 
 @router.get("/status")
@@ -39,6 +42,13 @@ def model_status(identity: IdentityDep, services: ServicesDep) -> list[dict]:
 async def refresh_models(identity: IdentityDep, services: ServicesDep) -> dict:
     models = await services.models.refresh(services.provider)
     now = datetime.now()
+    services.audit.record(
+        identity,
+        "model.refresh",
+        "MODEL_CATALOG",
+        "models",
+        {"modelCount": len(models)},
+    )
     return {
         "fetched_date": now.date().isoformat(),
         "fetched_at": now.isoformat(timespec="seconds"),

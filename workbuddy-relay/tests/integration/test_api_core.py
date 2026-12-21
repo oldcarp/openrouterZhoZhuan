@@ -25,14 +25,18 @@ def test_health_auth_roles_and_key_hash_storage(client_factory) -> None:
     info = client.get("/actuator/info").json()
     assert info["build"]["artifact"] == "openrouter-relay"
     assert info["build"]["version"] == "0.1.0"
+    assert info["runtime"]["python"].startswith("3.")
+    assert info["runtime"]["pid"] > 0
+    assert "rssMb" in info["runtime"]
     assert client.get("/v1/models").status_code == 401
 
     admin_token = register_user(client, "admin")
     headers = auth_headers(admin_token)
     models = client.get("/v1/models", headers=headers)
     assert models.status_code == 200
-    assert len(models.json()) == 2
-    assert all(item["chinaAvailable"] for item in models.json())
+    assert models.json()["object"] == "list"
+    assert len(models.json()["data"]) == 2
+    assert all(item["chinaAvailable"] for item in models.json()["data"])
     assert client.get("/v1/admin/models", headers=headers).status_code == 200
 
     normal_token = register_user(client, "normal-user")
@@ -250,3 +254,16 @@ def test_ip_rate_limit_ignores_untrusted_forwarded_for(client_factory) -> None:
     )
     assert blocked.status_code == 429
     assert blocked.json()["code"] == "rate_limited"
+
+
+def test_compat_key_headers_take_precedence_over_gateway_authorization(client_factory) -> None:
+    client, _, _ = client_factory()
+    token = register_user(client, "admin")
+    # 模拟 WorkBuddy 平台网关注入的 Authorization 覆盖客户端 Bearer 的场景
+    response = client.get(
+        "/v1/models",
+        headers={"Authorization": "Bearer platform-injected", "x-relay-api-key": token},
+    )
+    assert response.status_code == 200
+    assert client.get("/v1/models", headers={"x-api-key": token}).status_code == 200
+    assert client.get(f"/v1/models?key={token}").status_code == 200

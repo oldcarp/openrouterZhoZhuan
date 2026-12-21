@@ -1,6 +1,6 @@
 # WorkBuddy 云应用重写方案（Python + FastAPI）
 
-- 文档状态：执行中（阶段 0 脚手架完成，阶段 1 核心垂直切片已落地）
+- 文档状态：执行中（阶段 0 脚手架完成，阶段 1 核心网关与 WP-1 核心运行能力已落地）
 - 编写日期：2026-12-21
 - 对应问题：部署问题清单 `P-01`（WorkBuddy 云应用不支持 Java/Maven/Gradle）
 - 旧系统：`openrouterZhoZhuan`（Spring Boot 3.2 + Java 17/21）
@@ -19,11 +19,13 @@
 - 模型默认目录、刷新、`:free`/黑名单/中国区过滤和管理启停/优先级。
 - OpenAI Chat 非流式与 SSE 流式、429/403/5xx/timeout 失败切换、`x_relay`、切换审计。
 - 会话合并/查询、额度记账、IP/全局/API Key 限流和转发头白名单。
-- `pytest` 19 项通过，`ruff check` 通过。
+- 基于 `relay_locks` 的共享上游并发槽位、心跳租约、后台任务互斥与 `Retry-After` 解析。
+- 管理审计写入/查询、会话透明归档/续聊恢复/清理、模型健康探针和租约互斥后台任务。
+- `pytest` 26 项通过，`ruff check` 通过；真实 OpenRouter Key、模型刷新和非流式自动切换已验证，冒烟时上游免费池对流式请求仍间歇返回 429。
 
 详细开发进度、已知限制和后续工作包见 `workbuddy-relay/DEVELOPMENT.md`。
 
-尚未完成：WorkBuddy 现场探测、Responses/Anthropic/Gemini/Ollama/Azure、策略/治理/归档/容量/校准、PostgreSQL 集成测试和旧数据 ETL。
+尚未完成：WorkBuddy 现场探测、流量统计与告警、Responses/Anthropic/Gemini/Ollama/Azure、策略与调度评分、治理快照/S3 归档、容量/校准、PostgreSQL 集成测试和旧数据 ETL。
 
 ## 目录
 
@@ -511,6 +513,11 @@ openrouterZhoZhuan/                 # 旧 Java 服务与运维资产继续保留
 | `GOVERNANCE_S3_ENDPOINT` / `REGION` / `BUCKET` / `PREFIX` | 空 | S3 归档 |
 | `GOVERNANCE_S3_ACCESS_KEY` / `SECRET_KEY` / `SESSION_TOKEN` | 空 | 仅注入 Secret |
 | `RELAY_UPSTREAM_MAX_CONCURRENCY` | `4` | 全实例共享上游并发 |
+| `RELAY_UPSTREAM_QUEUE_WAIT_MS` | `200` | 等待共享上游槽位超时 |
+| `RELAY_COORDINATION_LEASE_MS` | `30000` | 后台任务/短租约 TTL |
+| `RELAY_UPSTREAM_SLOT_LEASE_MS` | `360000` | 上游请求槽位租约 TTL |
+| `RELAY_SESSION_ARCHIVE_AFTER_DAYS` | `7` | 未过期会话转入归档阈值 |
+| `RELAY_HEALTH_PROBE_INTERVAL_SECONDS` | `300` | 模型健康探测周期 |
 | `RELAY_STREAM_TIMEOUT_MS` | `300000` | 流式总超时 |
 | `RELAY_UPSTREAM_READ_TIMEOUT_MS` | `300000` | 上游读超时 |
 | `BUSINESS_TIMEZONE` | `Asia/Shanghai` | 日额度/流量日期边界 |

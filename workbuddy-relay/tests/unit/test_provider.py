@@ -10,7 +10,9 @@ from app.provider.openrouter import OpenRouterClient, UpstreamError, classify_up
 
 
 def test_upstream_error_classification() -> None:
-    assert classify_upstream(429, "rate limit").code == "rate_limited"
+    rate_limited = classify_upstream(429, "rate limit", 5000)
+    assert rate_limited.code == "rate_limited"
+    assert rate_limited.retry_after_ms == 5000
     assert classify_upstream(403, "model not available in your region").code == "region_blocked"
     assert classify_upstream(401, "bad key").code == "unauthorized"
     assert classify_upstream(504, "timeout").code == "timeout"
@@ -48,6 +50,12 @@ async def test_openrouter_client_fetches_models_chats_and_streams() -> None:
             )
         if request.url.path.endswith("/chat/completions"):
             body = json.loads(request.content)
+            if body.get("model") == "z-ai/rate:free":
+                return httpx.Response(
+                    429,
+                    json={"error": {"message": "provider overloaded"}},
+                    headers={"Retry-After": "7"},
+                )
             if body.get("stream"):
                 payload = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
                 return httpx.Response(
@@ -77,6 +85,10 @@ async def test_openrouter_client_fetches_models_chats_and_streams() -> None:
 
         chat = await client.chat("z-ai/model:free", {"messages": []})
         assert chat["model"] == "upstream-model"
+        with pytest.raises(UpstreamError) as raised:
+            await client.chat("z-ai/rate:free", {"messages": []})
+        assert raised.value.status_code == 429
+        assert raised.value.retry_after_ms == 7000
 
         stream = await client.start_stream("z-ai/model:free", {"messages": []})
         lines = [line async for line in stream.aiter_lines()]

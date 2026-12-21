@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import ConfigurationError, Settings
 
@@ -72,3 +73,84 @@ def test_sqlalchemy_url_normalizes_postgres_prefixes() -> None:
         .sqlalchemy_url()
         .startswith("postgresql+psycopg://")
     )
+
+
+def test_runtime_limits_reject_invalid_values() -> None:
+    with pytest.raises(ValidationError):
+        Settings(relay_upstream_max_concurrency=0)
+    with pytest.raises(ValidationError):
+        Settings(relay_upstream_queue_wait_ms=-1)
+    with pytest.raises(ValidationError):
+        Settings(relay_session_archive_batch_size=0)
+
+
+def test_production_guard_failure_matrix(tmp_path) -> None:
+    base = {
+        "runtime_mode": "production",
+        "openrouter_api_key": "sk-or-v1-real-key",
+        "relay_admin_username": "relay-admin",
+        "data_dir": tmp_path,
+        "relay_allow_sqlite_production": True,
+        "relay_compat_anonymous_loopback": False,
+        "relay_governance_archive_mode": "local",
+    }
+    cases = [
+        ({"openrouter_api_key": ""}, "OPENROUTER_API_KEY"),
+        ({"openrouter_api_key": "replace-with-openrouter-key"}, "OPENROUTER_API_KEY"),
+        ({"relay_admin_username": ""}, "RELAY_ADMIN_USERNAME"),
+        ({"relay_admin_username": "your-admin"}, "RELAY_ADMIN_USERNAME"),
+        ({"relay_allow_sqlite_production": False}, "DATABASE_URL"),
+        ({"relay_compat_anonymous_loopback": True}, "ANONYMOUS_LOOPBACK"),
+        ({"relay_governance_archive_mode": "none"}, "ARCHIVE_MODE"),
+        (
+            {"relay_governance_archive_mode": "s3", "governance_s3_endpoint": ""},
+            "GOVERNANCE_S3_ENDPOINT",
+        ),
+        (
+            {
+                "relay_governance_archive_mode": "s3",
+                "governance_s3_endpoint": "https://s3.example.test",
+            },
+            "GOVERNANCE_S3_BUCKET",
+        ),
+        (
+            {
+                "relay_governance_archive_mode": "s3",
+                "governance_s3_endpoint": "https://s3.example.test",
+                "governance_s3_bucket": "relay-archive",
+            },
+            "GOVERNANCE_S3_ACCESS_KEY",
+        ),
+        (
+            {
+                "relay_governance_archive_mode": "s3",
+                "governance_s3_endpoint": "https://s3.example.test",
+                "governance_s3_bucket": "relay-archive",
+                "governance_s3_access_key": "access-key",
+            },
+            "GOVERNANCE_S3_SECRET_KEY",
+        ),
+    ]
+    for overrides, expected in cases:
+        settings = Settings(**{**base, **overrides})
+        with pytest.raises(ConfigurationError, match=expected):
+            settings.validate_production()
+
+    s3_ready = Settings(
+        **{
+            **base,
+            "relay_governance_archive_mode": "s3",
+            "governance_s3_endpoint": "https://s3.example.test",
+            "governance_s3_bucket": "relay-archive",
+            "governance_s3_access_key": "access-key",
+            "governance_s3_secret_key": "secret-key",
+        }
+    )
+    s3_ready.validate_production()
+
+
+def test_port_rejects_invalid_values() -> None:
+    with pytest.raises(ValidationError):
+        Settings(port=0)
+    with pytest.raises(ValidationError):
+        Settings(port=70000)

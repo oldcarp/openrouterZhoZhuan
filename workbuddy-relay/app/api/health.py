@@ -1,11 +1,26 @@
 from __future__ import annotations
 
+import os
+import platform
+import time
+
 from fastapi import APIRouter
 from fastapi.responses import Response
 
 from .dependencies import ServicesDep
 
 router = APIRouter()
+STARTED_MONOTONIC = time.monotonic()
+
+
+def _process_rss_mb() -> float | None:
+    try:
+        with open("/proc/self/statm", encoding="ascii") as handle:
+            fields = handle.read().split()
+        pages = int(fields[1])
+        return round(pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024), 2)
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 @router.get("/healthz")
@@ -25,7 +40,15 @@ def actuator_info(services: ServicesDep) -> dict:
             "artifact": "openrouter-relay",
             "name": "workbuddy-relay",
             "version": services.settings.version,
-        }
+        },
+        "runtime": {
+            "python": platform.python_version(),
+            "implementation": platform.python_implementation(),
+            "system": platform.system(),
+            "pid": os.getpid(),
+            "uptimeSeconds": round(time.monotonic() - STARTED_MONOTONIC, 1),
+            "rssMb": _process_rss_mb(),
+        },
     }
 
 

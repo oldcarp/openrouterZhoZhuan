@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from .auth import Identity
 from .config import Settings
+from .coordination import GateLease, UpstreamRequestGate
 from .db import MODEL_SWITCHES, Database, utc_now_ms
 from .errors import ApiError
 from .metrics import RelayMetrics
@@ -43,6 +44,8 @@ class StreamResult:
     stream: UpstreamStream
     line_iter: Any
     first_data: str
+    gate_lease: GateLease
+    closed: bool = False
 
 
 class RelayService:
@@ -55,6 +58,7 @@ class RelayService:
         sessions: SessionService,
         metrics: RelayMetrics,
         provider: OpenRouterClient | Any,
+        upstream_gate: UpstreamRequestGate,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -63,6 +67,7 @@ class RelayService:
         self.sessions = sessions
         self.metrics = metrics
         self.provider = provider
+        self.upstream_gate = upstream_gate
 
     async def chat_non_stream(self, payload: dict[str, Any], identity: Identity) -> dict[str, Any]:
         try:
@@ -73,9 +78,10 @@ class RelayService:
                 attempts.append(model)
                 rate_limit_retries = 0
                 while True:
-                    self.metrics.upstream_queue_active.inc()
                     try:
-                        response = await self.provider.chat(model["id"], prepared.outbound_payload)
+                        response = await self._chat_via_gate(
+                            model["id"], prepared.outbound_payload
+                        )
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
@@ -97,9 +103,7 @@ class RelayService:
                         ).inc()
                         if exc.status_code == 429 and rate_limit_retries == 0:
                             rate_limit_retries += 1
-                            actual_backoff = max(
-                                exc.retry_after_ms, self.settings.relay_429_backoff_ms
-                            )
+                            actual_backoff = self._rate_limit_backoff_ms(exc)
                             self.models.mark_rate_limited(
                                 model["id"], utc_now_ms() + actual_backoff
                             )
@@ -108,7 +112,8 @@ class RelayService:
                             continue
                         if exc.status_code == 429:
                             self.models.mark_rate_limited(
-                                model["id"], utc_now_ms() + max(exc.retry_after_ms, 30_000)
+                                model["id"],
+                                utc_now_ms() + self._rate_limit_backoff_ms(exc),
                             )
                             last_error = exc
                             break
@@ -119,8 +124,6 @@ class RelayService:
                         self.models.update_health(model["id"], 0.0)
                         last_error = exc
                         break
-                    finally:
-                        self.metrics.upstream_queue_active.dec()
             raise ApiError.unavailable("全部候选免费模型均不可用")
         except ApiError:
             self.metrics.chat_requests.labels(result="false").inc()
@@ -136,7 +139,9 @@ class RelayService:
                 rate_limit_retries = 0
                 while True:
                     stream: UpstreamStream | None = None
+                    gate_lease: GateLease | None = None
                     try:
+                        gate_lease = await self.upstream_gate.acquire()
                         stream = await self.provider.start_stream(
                             model["id"], prepared.outbound_payload
                         )
@@ -148,7 +153,6 @@ class RelayService:
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
                         ).inc()
-                        self.metrics.upstream_queue_active.inc()
                         self.models.clear_rate_limit(model["id"])
                         if len(attempts) > 1 and last_error is not None:
                             self._record_switch(attempts[0], model, prepared, identity, last_error)
@@ -160,18 +164,19 @@ class RelayService:
                             stream=stream,
                             line_iter=line_iter,
                             first_data=first_data,
+                            gate_lease=gate_lease,
                         )
                     except UpstreamError as exc:
                         if stream is not None:
                             await stream.aclose()
+                        if gate_lease is not None:
+                            await gate_lease.aclose()
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="false"
                         ).inc()
                         if exc.status_code == 429 and rate_limit_retries == 0:
                             rate_limit_retries += 1
-                            actual_backoff = max(
-                                exc.retry_after_ms, self.settings.relay_429_backoff_ms
-                            )
+                            actual_backoff = self._rate_limit_backoff_ms(exc)
                             self.models.mark_rate_limited(
                                 model["id"], utc_now_ms() + actual_backoff
                             )
@@ -180,7 +185,8 @@ class RelayService:
                             continue
                         if exc.status_code == 429:
                             self.models.mark_rate_limited(
-                                model["id"], utc_now_ms() + max(exc.retry_after_ms, 30_000)
+                                model["id"],
+                                utc_now_ms() + self._rate_limit_backoff_ms(exc),
                             )
                             last_error = exc
                             break
@@ -191,6 +197,12 @@ class RelayService:
                         self.models.update_health(model["id"], 0.0)
                         last_error = exc
                         break
+                    except BaseException:
+                        if stream is not None:
+                            await stream.aclose()
+                        if gate_lease is not None:
+                            await gate_lease.aclose()
+                        raise
             raise ApiError.unavailable("全部候选免费模型均不可用")
         except ApiError:
             self.metrics.chat_requests.labels(result="false").inc()
@@ -205,6 +217,7 @@ class RelayService:
         quota_used: int | None = None
         quota_limit: int | None = None
         completed = False
+        quota_announced = False
 
         def x_relay() -> dict[str, Any]:
             value: dict[str, Any] = {
@@ -225,10 +238,7 @@ class RelayService:
             pending = result.first_data
             while pending is not None:
                 if pending == "[DONE]":
-                    yield "data: [DONE]\n\n"
                     pending = await self._read_data_line(result.line_iter)
-                    if pending is None:
-                        break
                     continue
                 try:
                     node = json.loads(pending)
@@ -248,6 +258,7 @@ class RelayService:
                         quota_used, quota_limit = self.quota.record(
                             identity.api_key_id, result.model["id"], total_tokens
                         )
+                        quota_announced = True
                     node["x_relay"] = x_relay()
                     yield (
                         "data: "
@@ -264,6 +275,20 @@ class RelayService:
                 quota_used, quota_limit = self.quota.record(
                     identity.api_key_id, result.model["id"], total_tokens
                 )
+            if not quota_announced:
+                # 上游未返回 usage 时，在 [DONE] 前补一条携带额度信息的兼容分片
+                final_chunk = {
+                    "id": f"chatcmpl-{prepared.turn.session_id}",
+                    "object": "chat.completion.chunk",
+                    "model": upstream_model,
+                    "choices": [],
+                    "x_relay": x_relay(),
+                }
+                yield (
+                    "data: "
+                    + json.dumps(final_chunk, ensure_ascii=False, separators=(",", ":"))
+                    + "\n\n"
+                )
             self.sessions.complete(
                 prepared.turn,
                 user_id=identity.user_id,
@@ -274,6 +299,7 @@ class RelayService:
             )
             completed = True
             self.metrics.chat_requests.labels(result="true").inc()
+            yield "data: [DONE]\n\n"
         except asyncio.CancelledError:
             self.metrics.chat_requests.labels(result="false").inc()
             raise
@@ -286,8 +312,29 @@ class RelayService:
                 except Exception:
                     pass
         finally:
+            await self.close_stream_result(result)
+
+    @staticmethod
+    async def close_stream_result(result: StreamResult) -> None:
+        if result.closed:
+            return
+        result.closed = True
+        try:
             await result.stream.aclose()
-            self.metrics.upstream_queue_active.dec()
+        finally:
+            await result.gate_lease.aclose()
+
+    def _rate_limit_backoff_ms(self, error: UpstreamError) -> int:
+        if error.retry_after_ms > 0:
+            return error.retry_after_ms
+        return max(0, self.settings.relay_429_backoff_ms)
+
+    async def _chat_via_gate(self, model_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        gate_lease = await self.upstream_gate.acquire()
+        try:
+            return await self.provider.chat(model_id, payload)
+        finally:
+            await gate_lease.aclose()
 
     def _prepare(self, payload: dict[str, Any], identity: Identity) -> PreparedRequest:
         messages = payload.get("messages")

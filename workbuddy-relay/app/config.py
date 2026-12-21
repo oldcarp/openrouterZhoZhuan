@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     database_url: str = ""
     data_dir: Path = Path("data")
     relay_allow_sqlite_production: bool = False
+    relay_sqlite_synchronous: Literal["FULL", "NORMAL"] = "FULL"
 
     relay_rate_limit_ip_rpm: int = 20
     relay_rate_limit_global_rpm: int = 500
@@ -37,7 +38,10 @@ class Settings(BaseSettings):
     relay_compat_local_token: str = ""
     relay_compat_auto_route_unknown_models: bool = True
 
-    relay_upstream_max_concurrency: int = 4
+    relay_upstream_max_concurrency: int = Field(default=4, ge=1, le=1000)
+    relay_upstream_queue_wait_ms: int = Field(default=200, ge=0, le=600_000)
+    relay_coordination_lease_ms: int = Field(default=30_000, ge=1_000)
+    relay_upstream_slot_lease_ms: int = Field(default=360_000, ge=1_000)
     relay_upstream_connect_timeout_ms: int = 5_000
     relay_upstream_read_timeout_ms: int = 300_000
     relay_stream_timeout_ms: int = 300_000
@@ -54,11 +58,21 @@ class Settings(BaseSettings):
     governance_s3_secret_key: str = ""
     governance_s3_session_token: str = ""
 
-    relay_session_retention_days: int = 30
-    relay_session_max_messages: int = 40
+    relay_session_retention_days: int = Field(default=30, ge=1)
+    relay_session_max_messages: int = Field(default=40, ge=1)
+    relay_session_archive_after_days: int = Field(default=7, ge=0)
+    relay_session_archive_batch_size: int = Field(default=200, ge=1, le=1_000)
+    relay_session_cleanup_enabled: bool = True
+    relay_session_cleanup_interval_seconds: int = Field(default=3_600, ge=1)
+    relay_session_cleanup_initial_delay_seconds: int = Field(default=60, ge=0)
     relay_quota_default_daily_token_limit: int = 1_000_000_000
+    relay_background_tasks_enabled: bool = True
     relay_refresh_enabled: bool = True
-    relay_refresh_interval_seconds: int = 86_400
+    relay_refresh_interval_seconds: int = Field(default=86_400, ge=1)
+    relay_health_probe_enabled: bool = True
+    relay_health_probe_interval_seconds: int = Field(default=300, ge=1)
+    relay_health_probe_initial_delay_seconds: int = Field(default=60, ge=0)
+    relay_health_probe_cooldown_seconds: int = Field(default=900, ge=0)
 
     business_timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False

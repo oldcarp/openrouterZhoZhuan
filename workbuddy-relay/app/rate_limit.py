@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import threading
 import uuid
 
 from fastapi import Request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from .auth import Identity
 from .config import Settings
@@ -21,6 +22,7 @@ class RateLimiter:
         self.database = database
         self.settings = settings
         self.metrics = metrics
+        self._sqlite_lock = threading.Lock()
 
     def client_ip(self, request: Request) -> str:
         remote = request.client.host if request.client else "unknown"
@@ -32,13 +34,25 @@ class RateLimiter:
             return remote
         if not any(remote_ip in network for network in self.settings.trusted_networks()):
             return remote
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        networks = self.settings.trusted_networks()
+        forwarded = [
+            part.strip()
+            for part in request.headers.get("x-forwarded-for", "").split(",")
+            if part.strip()
+        ]
         if not forwarded:
             return remote
-        try:
-            return str(ipaddress.ip_address(forwarded))
-        except ValueError:
-            return remote
+        fallback = remote
+        # 从右向左跳过可信代理；首个不可信地址才是真实客户端 IP，避免客户端伪造最左值。
+        for raw in reversed(forwarded):
+            try:
+                address = ipaddress.ip_address(raw)
+            except ValueError:
+                break
+            fallback = str(address)
+            if not any(address in network for network in networks):
+                return str(address)
+        return fallback
 
     def check_public(self, request: Request) -> None:
         self.check_ip(self.client_ip(request))
@@ -69,28 +83,48 @@ class RateLimiter:
         bucket = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
         now = utc_now_ms()
         cutoff = now - WINDOW_MS
-        with self.database.engine.begin() as conn:
-            conn.execute(
-                delete(RELAY_RATE_LIMIT_EVENTS).where(
-                    RELAY_RATE_LIMIT_EVENTS.c.bucket_key == bucket,
-                    RELAY_RATE_LIMIT_EVENTS.c.event_time <= cutoff,
+        if self.database.engine.dialect.name == "postgresql":
+            with self.database.engine.begin() as conn:
+                # PostgreSQL 跨实例按桶串行化，避免并发下计数-写入竞态导致超限放行
+                conn.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:bucket))"),
+                    {"bucket": bucket},
                 )
+                self._check_bucket_conn(conn, bucket, limit, message, now, cutoff)
+        else:
+            with self._sqlite_lock, self.database.engine.begin() as conn:
+                self._check_bucket_conn(conn, bucket, limit, message, now, cutoff)
+
+    def _check_bucket_conn(
+        self,
+        conn,
+        bucket: str,
+        limit: int,
+        message: str,
+        now: int,
+        cutoff: int,
+    ) -> None:
+        conn.execute(
+            delete(RELAY_RATE_LIMIT_EVENTS).where(
+                RELAY_RATE_LIMIT_EVENTS.c.bucket_key == bucket,
+                RELAY_RATE_LIMIT_EVENTS.c.event_time <= cutoff,
             )
-            count = conn.execute(
-                select(func.count())
-                .select_from(RELAY_RATE_LIMIT_EVENTS)
-                .where(
-                    RELAY_RATE_LIMIT_EVENTS.c.bucket_key == bucket,
-                    RELAY_RATE_LIMIT_EVENTS.c.event_time > cutoff,
-                )
-            ).scalar_one()
-            if int(count) >= limit:
-                self.metrics.rate_limited.inc()
-                raise ApiError.rate_limited(message)
-            conn.execute(
-                RELAY_RATE_LIMIT_EVENTS.insert().values(
-                    event_id=uuid.uuid4().hex,
-                    bucket_key=bucket,
-                    event_time=now,
-                )
+        )
+        count = conn.execute(
+            select(func.count())
+            .select_from(RELAY_RATE_LIMIT_EVENTS)
+            .where(
+                RELAY_RATE_LIMIT_EVENTS.c.bucket_key == bucket,
+                RELAY_RATE_LIMIT_EVENTS.c.event_time > cutoff,
             )
+        ).scalar_one()
+        if int(count) >= limit:
+            self.metrics.rate_limited.inc()
+            raise ApiError.rate_limited(message)
+        conn.execute(
+            RELAY_RATE_LIMIT_EVENTS.insert().values(
+                event_id=uuid.uuid4().hex,
+                bucket_key=bucket,
+                event_time=now,
+            )
+        )

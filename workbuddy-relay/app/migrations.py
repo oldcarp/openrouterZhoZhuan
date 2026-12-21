@@ -1,14 +1,29 @@
 from __future__ import annotations
 
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection
 
-from .db import METADATA
+from .db import ARCHIVED_SESSIONS, MANAGEMENT_AUDIT, METADATA, RELAY_LOCKS
 
 
 def migration_0001_initial(conn: Connection) -> None:
     METADATA.create_all(bind=conn, checkfirst=True)
 
 
+def migration_0002_wp1_indexes(conn: Connection) -> None:
+    for table in (ARCHIVED_SESSIONS, MANAGEMENT_AUDIT, RELAY_LOCKS):
+        for index in table.indexes:
+            index.create(bind=conn, checkfirst=True)
+
+
+def migration_0003_wp1_health_probe_timestamp(conn: Connection) -> None:
+    columns = {column["name"] for column in inspect(conn).get_columns("models")}
+    if "last_probed_at" not in columns:
+        conn.execute(text("ALTER TABLE models ADD COLUMN last_probed_at BIGINT"))
+
+
 MIGRATIONS = [
     ("0001_initial", migration_0001_initial),
+    ("0002_wp1_indexes", migration_0002_wp1_indexes),
+    ("0003_wp1_health_probe_timestamp", migration_0003_wp1_health_probe_timestamp),
 ]

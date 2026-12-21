@@ -3,9 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .audit import ManagementAuditService
 from .auth import AuthService
 from .config import Settings
+from .coordination import LeaseLockManager, UpstreamRequestGate
 from .db import Database
+from .maintenance import MaintenanceService
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .provider.openrouter import OpenRouterClient
@@ -27,3 +30,7 @@ class Services:
     sessions: SessionService
     metrics: RelayMetrics
     relay: RelayService
+    locks: LeaseLockManager
+    upstream_gate: UpstreamRequestGate
+    audit: ManagementAuditService
+    maintenance: MaintenanceService

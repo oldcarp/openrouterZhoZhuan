@@ -4,7 +4,8 @@ import hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
 from .db import API_KEY_QUOTAS, Database
@@ -52,45 +53,38 @@ class QuotaService:
         today = self.business_date()
         limit = self.settings.relay_quota_default_daily_token_limit
         row_id = hashlib.sha256(f"{api_key_id}\0{model_id}\0{today}".encode()).hexdigest()
+        next_used = API_KEY_QUOTAS.c.used_tokens + safe_tokens
+        if limit > 0:
+            next_used = case((next_used > limit, limit), else_=next_used)
+        values = {
+            "used_tokens": next_used,
+            "token_limit": limit,
+            "request_window_used": API_KEY_QUOTAS.c.request_window_used + 1,
+        }
+        filters = (
+            API_KEY_QUOTAS.c.api_key_id == api_key_id,
+            API_KEY_QUOTAS.c.model_id == model_id,
+            API_KEY_QUOTAS.c.date == today,
+        )
         with self.database.engine.begin() as conn:
-            row = (
-                conn.execute(
-                    select(API_KEY_QUOTAS).where(
-                        API_KEY_QUOTAS.c.api_key_id == api_key_id,
-                        API_KEY_QUOTAS.c.model_id == model_id,
-                        API_KEY_QUOTAS.c.date == today,
-                    )
-                )
-                .mappings()
-                .first()
-            )
-            if row:
-                current = int(row["used_tokens"] or 0)
-                updated = current + safe_tokens
-                if limit > 0:
-                    updated = min(limit, updated)
-                conn.execute(
-                    API_KEY_QUOTAS.update()
-                    .where(API_KEY_QUOTAS.c.id == row["id"])
-                    .values(
-                        used_tokens=updated,
-                        token_limit=limit,
-                        request_window_used=int(row["request_window_used"] or 0) + 1,
-                    )
-                )
-            else:
-                conn.execute(
-                    API_KEY_QUOTAS.insert().values(
-                        id=row_id,
-                        api_key_id=api_key_id,
-                        date=today,
-                        model_id=model_id,
-                        token_limit=limit,
-                        used_tokens=min(limit, safe_tokens) if limit > 0 else safe_tokens,
-                        request_window_limit=0,
-                        request_window_used=1,
-                    )
-                )
+            result = conn.execute(update(API_KEY_QUOTAS).where(*filters).values(**values))
+            if result.rowcount == 0:
+                try:
+                    with conn.begin_nested():
+                        conn.execute(
+                            API_KEY_QUOTAS.insert().values(
+                                id=row_id,
+                                api_key_id=api_key_id,
+                                date=today,
+                                model_id=model_id,
+                                token_limit=limit,
+                                used_tokens=min(limit, safe_tokens) if limit > 0 else safe_tokens,
+                                request_window_limit=0,
+                                request_window_used=1,
+                            )
+                        )
+                except IntegrityError:
+                    conn.execute(update(API_KEY_QUOTAS).where(*filters).values(**values))
         return self.used_total(api_key_id), limit
 
     @staticmethod
