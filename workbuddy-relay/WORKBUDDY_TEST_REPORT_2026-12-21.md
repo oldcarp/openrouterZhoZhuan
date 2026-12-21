@@ -396,3 +396,24 @@
 - 真实上游调用：`POST /v1/responses`（`x-relay-api-key`）**200 / 10.0s**，`object=response`、`model=nvidia/nemotron-3.5-lightning:free`（`switched=true`）、`usage.total_tokens=56`；`POST /v1/messages` **200 / 1.6s**，`type=message`、`stop_reason=max_tokens`、`usage={input_tokens:24, output_tokens:32}`、`blocks=['text']`。
 - 线上新发现（并入 WB-04 结论）：WorkBuddy 网关除覆盖 `Authorization` 外，`x-api-key` 也会被网关替换/注入（匿名请求到应用侧显示“API Key 无效”而非“缺少 API Key”），因此在平台域名下兼容协议同样应使用 `x-relay-api-key` 头；本地/自托管环境 `x-api-key`/`x-goog-api-key`/`?key=` 正常。
 - 剩余：WP-3 调度策略与治理、WP-4 数据治理/快照/S3 归档、WP-5 容量与校准、WP-6 旧数据 ETL、WP-7 正式切换演练；平台项 WB-08/WB-06/WB-04 不变。
+
+## 16. 第十轮：WP-3 策略继承与七条规则调度（2026-12-21 晚）
+
+### 16.1 实现内容
+
+- 迁移 `0005_wp3_policies_scheduling`：`relay_policies`（`scope_type+scope_id` 唯一）、`relay_scheduling_rules`（`name` 主键）。
+- `app/policy.py`（对应旧 `PolicyService`）：`DEFAULT(*) → TENANT → USER → API_KEY` 继承；有效值来自 Settings 默认（`RELAY_QUOTA_DEFAULT_DAILY_TOKEN_LIMIT`、`RELAY_QUOTA_DEFAULT_REQUEST_WINDOW_LIMIT`、`RELAY_POLICY_DEFAULT_SCHEDULING_PRIORITY`、`RELAY_POLICY_DEFAULT_SCHEDULING_WEIGHT`）与启用中的覆盖行（禁用行跳过、空字段回落、范围裁剪）；TTL 缓存 `RELAY_POLICY_CACHE_SECONDS`（默认 15s，写操作失效）；服务层能力含 `update_quota_limits`、`assign_tenant`。
+- `app/scheduling.py`（对应旧 `DefaultSchedulingRules` / `QuotaHealthSchedulerStrategy` / `SchedulingRuleService` / `CanaryBuckets`）：
+  - 七条规则与默认权重：`quota_usage 1.0`、`health 2.0`、`priority 0.5`、`context_fit 1.5`、`model_cost 1.5`、`traffic_performance 1.0`（WP-5 接入前固定 0.5，等同旧 `ModelTrafficProfileProvider.NONE`）、`request_type 1.0`。
+  - 稳定灰度桶：`sha256("scheduling-rule-v1|apiKeyId|pool|requestType") % 10000`；规则覆盖支持 `baseWeight`/`canaryWeight`/`canaryPercent`/`enabled`/`description`，命中 `bucket < canaryPercent*100` 时用 `canaryWeight`。
+  - 解释：排除原因顺序 `unhealthy → rate_limited → priority_exceeded → quota_exhausted`；候选排序 `eligible → totalScore → healthScore 降序 → priority`；`totalScore = Σ effectiveWeight × clampedScore`；响应字段与旧 DTO 对齐：`pool`、`apiKeyId`、`tokenEstimate`、`priorityLimit`、`requestWeight`、`requiredContextTokens`、`requestType`、`canaryBucket`、`selectedModel`、`candidateCount`、`eligibleCount`、`candidates[{modelId,eligible,exclusionReason,usedToday,totalScore,healthScore,priority,contextLength,tools,rules[]}]`，`rules[]={name,enabled,rawScore,clampedScore,baseWeight,canaryWeight,effectiveWeight,canaryApplied,contribution}`。
+- 管理接口：`GET /v1/admin/policies`、`GET /v1/admin/policies/effective/{apiKeyId}`、`GET|PUT|DELETE /v1/admin/policies/{scopeType}/{scopeId}`；`GET /v1/admin/scheduling/rules`、`GET|PUT|DELETE /v1/admin/scheduling/rules/{name}`；`GET /v1/admin/scheduling/explain`；审计 `policy.upsert`、`policy.delete`、`scheduling_rule.upsert`、`scheduling_rule.reset`。
+- 运行时接入：`RelayService._prepare` 先按有效策略执行额度/请求窗口校验（超限 429），`_resolve_candidates` 调用调度器选主模型，并按有效优先级上限构造故障切换候选（主模型优先 + 同池健康且 `priority <= limit` 的模型）；请求内 `priority`/`weight` 进入调度上下文；`quota.py` 的日额度、请求窗口与按模型用量全部由有效策略驱动。
+- 差异说明：`RELAY_POLICY_DEFAULT_SCHEDULING_PRIORITY` 默认 99（旧 Java 为 0），避免默认配置把 `priority=1` 的备用模型排除出故障切换；可用策略收紧到 0..99。
+
+### 16.2 测试与线上验证
+
+- 新增 `tests/integration/test_wp3_policies_scheduling.py` 5 项：策略 CRUD/继承/禁用回落/校验/审计/权限边界；日额度与请求窗口限制在聊天链路真实生效；调度规则 CRUD、校验、灰度桶与 `resolve` 命中/未命中/禁用；explain 字段集合、七条规则顺序、`priority_exceeded` 排除、`canaryWeight` 贡献放大、空池与参数校验；运行时负载均衡（`glm-5.3 → glm-latest → glm-5.3`）与策略 `schedulingPriorityLimit=0` 时候选收紧（失败仅 1 次上游尝试即 503）。
+- 全量 `pytest` **79 passed**（配本机 PG）/ 75 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过；既有测试中因调度引入 `quota_usage` 负载均衡而调整 1 处未知模型自动路由断言（仍断言 200 且落到有效模型）。
+- 重新发布并线上验证（PID 3652）：`/v1/admin/scheduling/rules` 返回 7 条规则与默认权重；`/v1/admin/scheduling/explain`（pool=text, tools=true）200：5 个候选全部 eligible、`canaryBucket=3286`、`priorityLimit=99`、`requestType=TOOL_CALL`、首候选 rules 为七条规则顺序；临时 `USER:__wp3_smoke__` 策略 PUT/列表/DELETE 200 且审计 `policy.upsert`/`policy.delete` 各 1 条；无效 Key 401。
+- 未在本轮迁移的管理接口：`/v1/admin/keys/**`、`/v1/admin/quotas/**`、`/v1/admin/users/{id}/tenant` 的路由层（服务层 `update_quota_limits`/`assign_tenant` 已就绪）；WP-4/WP-5/WP-6/WP-7 仍待推进。
