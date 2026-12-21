@@ -467,3 +467,25 @@
 ### 18.3 未完成/说明
 
 - 仍待后续：WP-6 旧 Java 数据 ETL/核对、WP-7 切换与回滚演练；WP-3 的 `keys/quotas/tenant` 路由尾巴；WP-4 治理清理/快照定时调度循环；真实 S3 目标 verify；WP-5 流量三表 PG 并发专项压测。
+
+## 19. 第十三轮：WP-6 旧 Java 数据只读导出与 ETL 导入核对（2026-12-21 晚）
+
+### 19.1 实现内容
+
+- `app/legacy_etl.py` + `scripts/legacy_export.py` + `scripts/legacy_etl.py`（commit `1edeac1`）：
+  - 导出：SQLite `mode=ro` 只读 URI；PostgreSQL 只读事务 + 连接串脱敏；20 张约定旧表逐表输出 `manifest.json` + `data/<table>.jsonl`，含 `rowCount`/`fileSha256`/`rawSha256`/`normalizedSha256`；缺失表 `present=false`；`relay_locks`/`relay_rate_limit_events`/未知表记入 `ignoredSourceTables`。
+  - 规范化：旧 Java `LocalDateTime`（文本/ISO/偏移/epoch 秒或毫秒）按 `businessTimezone` 转 epoch ms；`LocalDate` 转 `YYYY-MM-DD`；布尔/int/float/JSON 兼容；旧可空列补目标非空默认；兼容 camelCase 列名。
+  - 导入：目标空库自动迁移 0001→0007；非空目标默认拒绝覆盖（`--replace-existing` 可清空目标相关表后重导）；按依赖顺序 500/批插入；保留原 ID/哈希/messages_json；PostgreSQL 导入后同步 serial 序列；支持 `--dry-run`。
+  - 校验报告：逐表行数与规范化哈希、登录 BCrypt 校验（可选真实口令 `--check-login`，否则哈希保留+BCrypt 格式检查）、API Key 鉴权（可选真实明文 `--check-api-key`，否则哈希保留）、归档会话可读与可恢复性、审计/切换总数与分页样本、当日额度行/ token 汇总、本地归档文件复制校验并重写 location；报告不含口令/明文 Key。
+- 测试 `tests/integration/test_wp6_legacy_etl.py` 3 项：SQLite 全 20 表导出→dry-run→导入→报告→SessionService 归档恢复→覆盖保护与幂等重导；缺失旧表与 CLI 子进程（正确/错误口令、覆盖保护、退出码）；PostgreSQL 源/目标（TIMESTAMP/DATE/BOOLEAN/BIGSERIAL、密码脱敏、epoch ms/日期转换、导入后 serial 序列同步）。
+- 全量 `pytest` **90 passed**（配本机 PG）/ 86 passed + 4 skipped（无 PG）；ruff、compileall 通过。
+
+### 19.2 真实备份演练（非生产旧库）
+
+- 旧 Java 生产数据库文件不在本机；使用 `D:/WeiXiaoChengXv/relay-infra/backups/relay-20261221-190914.db`（WP-4 阶段真实备份）执行 `legacy_export.py` → `legacy_etl.py` 到 `relay-infra/etl-drill/`：导出 10 张存在表、10 张缺失表、19 行；导入报告 `passed=true`，全部 10 表 `imported` 且行数/哈希一致，登录（哈希保留+BCrypt 格式）与 API Key（哈希保留）检查通过；缺失的流量/治理/校准表按 `absent_in_source` 跳过。
+- 本次为离线脚本与库变更，不改变线上 API，未重新发布线上实例。
+
+### 19.3 未完成/说明
+
+- 拿到旧 Java 生产库（SQLite 文件或 PostgreSQL 只读连接）后，用同一脚本做真实导出/导入/登录+Key+归档会话核对，并按 §16 执行切换与回滚演练（WP-7）。
+- 治理快照文件搬迁需显式提供 `--snapshot-files-source` 与 `--snapshot-files-target`；本次真实备份演练未包含归档文件目录。

@@ -213,6 +213,19 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.13 第十三轮：WP-6 旧 Java 数据 ETL（2026-12-21 晚）
+
+- 新增 `app/legacy_etl.py`：20 张旧表只读导出、字段规范化与目标导入、双遍校验报告。
+  - 导出：SQLite 用 `file:...?mode=ro` 只读 URI；PostgreSQL 在只读事务（`SET TRANSACTION READ ONLY`）中读取，连接串密码在清单中脱敏；每表输出 `data/<table>.jsonl`、`rowCount`、`fileSha256`、`rawSha256`、`normalizedSha256`，缺失表标记 `present=false`，临时表/未知表记入 `ignoredSourceTables`。
+  - 规范化：旧 Java `LocalDateTime`（文本/ISO/时区/epoch 秒或毫秒）按 `businessTimezone`（默认 `Asia/Shanghai`）转 epoch ms；`LocalDate` 转 `YYYY-MM-DD`；布尔 `0/1` 与字符串布尔归一；旧可空列（流量 token/cost 等）补目标非空默认值；支持 camelCase 兼容列名。
+  - 导入：目标为空库时自动执行 0001→0007 迁移；非空目标默认拒绝覆盖（`--replace-existing` 才逐表清空目标后重导）；按依赖顺序批量插入（500/批），保留原 ID、Key/密码哈希、messages_json 与 JSON 文本；PostgreSQL 导入后同步 `management_audit/model_switches/operational_events` 的 serial 序列。
+  - 报告：逐表 sourceRows/targetRows/rowsMatch/hashMatch；登录校验（`--check-login USER:PASSWORD` 真实 BCrypt，缺省校验哈希保留且 BCrypt 格式有效）；API Key 校验（`--check-api-key` SHA-256 查找且启用，缺省校验哈希保留）；归档会话可读性与可恢复性（无同名活跃会话冲突）；审计/切换记录总数与分页样本；当日额度行/ token 汇总；本地归档文件可选复制（`--snapshot-files-source/target`，校验 SHA-256/大小后重写 location 并再次核对）；报告不包含口令与明文 Key。
+- 新增 CLI：`scripts/legacy_export.py`、`scripts/legacy_etl.py`（`--dry-run`、`--replace-existing`、`--report`、失败退出码 1）。
+- 测试 `tests/integration/test_wp6_legacy_etl.py` 3 项：全 20 表 SQLite 导出→dry-run→导入→报告→SessionService 归档恢复→非空拒绝/幂等重导；缺失旧表 + CLI 子进程（登录/Key 检查、错误口令、覆盖保护）；PostgreSQL 源库（TIMESTAMP/DATE/BOOLEAN/BIGSERIAL）导出与 PostgreSQL 目标导入（epoch ms、日期、序列同步）。
+- 真实数据演练：用 `relay-infra/backups/relay-20261221-190914.db`（WP-4 阶段真实备份，仅 10 张业务表）导出导入 `relay-infra/etl-drill/`：19 行、10 表 imported、10 表 absent_in_source，`passed=true`。
+- 全量 `pytest` **90 passed**（配 PG）/ 86 passed + 4 skipped（无 PG）；ruff、compileall 通过。
+- 说明：旧 Java 生产库本体不在本机，真实导出/切换演练将在拿到生产旧库文件后按同脚本执行；治理快照文件搬迁为可选参数，真实环境需指定旧/新归档目录；未改动线上 API，无需重新发布。
+
 ### 3.1.12 第十二轮：WP-5 流量画像、容量预测与校准实验/计划（2026-12-21 晚）
 
 - 迁移 `0007_wp5_calibration`：新增 `calibration_experiments`（active_slot 唯一保证单活实验、规则前后值与漂移校验）、`calibration_experiment_metrics_daily`（experiment/variant/date 唯一）、`calibration_experiment_plans`（status/enabled/scheduled_at 索引）。

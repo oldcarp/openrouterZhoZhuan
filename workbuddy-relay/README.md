@@ -28,9 +28,9 @@ WorkBuddy 侧交接开发与测试清单见 [WORKBUDDY_DEV_TEST_CHECKLIST.md](WO
 - 会话归档：透明读取归档会话、续聊自动恢复、后台过期清理与批量归档、归档统计/恢复/清理管理 API。
 - 后台任务：模型刷新、健康探测和会话维护均通过数据库租约互斥；健康探针单并发并带冷却，避免消耗免费 RPM。
 - 真实上游兼容：429 优先采用响应 `Retry-After`，再回退配置退避时间。
-- WP-2～WP-5 已落地：协议兼容层（Responses/Legacy/Azure/Anthropic/Gemini/Ollama）、多级策略与七条调度规则、治理报表/清理/趋势/导出/快照与 S3 归档、流量画像（日/维度/小时 + token/成本/延迟直方图）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型（LOO 残差区间校准）、阈值校准报告、CANARY/OBSERVATION 实验与计划（守卫回滚、漂移检测、对比与 HTML 复盘、定时评估）。
+- WP-2～WP-6 已落地：协议兼容层（Responses/Legacy/Azure/Anthropic/Gemini/Ollama）、多级策略与七条调度规则、治理报表/清理/趋势/导出/快照与 S3 归档、流量画像（日/维度/小时 + token/成本/延迟直方图）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型（LOO 残差区间校准）、阈值校准报告、CANARY/OBSERVATION 实验与计划（守卫回滚、漂移检测、对比与 HTML 复盘、定时评估）、旧 Java SQLite/PostgreSQL 只读导出与 ETL 导入比对（行数/哈希/登录/Key/会话/分页/当日额度/归档文件迁移）。
 
-后续按主方案继续迁移：WP-6 旧 Java 数据 ETL 导入核对、WP-7 真实冒烟与切换回滚演练，以及 WP-3 `keys/quotas/tenant` 路由尾巴与 WP-4 定时治理调度。
+后续按主方案继续迁移：WP-7 真实冒烟与切换回滚演练，以及 WP-3 `keys/quotas/tenant` 路由尾巴与 WP-4 定时治理调度。
 
 ## 本地启动
 
@@ -105,6 +105,9 @@ python -m app
   - `GET /v1/admin/calibration/report?days=`（10 项阈值/参数校准建议 + 告警/失败事件/治理告警）
   - `GET|POST /v1/admin/calibration/experiments`、`GET|POST /{id}/evaluate|stop|promote*`（CANARY/OBSERVATION 状态机、守卫回滚、规则漂移检测；`GET /compare`、`/compare/visualize`、`/{id}/visualize`）
   - `GET|POST /v1/admin/calibration/plans`、`GET|PUT|DELETE /plans/{id}`、`POST /plans/{id}/cancel|run`（定时计划由后台租约任务评估/启动）
+- WP-6 旧数据迁移（离线脚本，不新增在线 API）：
+  - `python scripts/legacy_export.py --source <旧 relay.db 或 postgresql://...> --output <导出目录>`：SQLite 以 `mode=ro` 只读打开，PostgreSQL 使用只读事务；输出 `manifest.json`（源类型已脱敏、各表行数/列/fileSha256/rawSha256/normalizedSha256）与 `data/<table>.jsonl`。
+  - `python scripts/legacy_etl.py --input <导出目录> --target <新库路径或 postgresql://...> [--dry-run] [--replace-existing] [--check-login USER:PASSWORD] [--check-api-key RAWKEY] [--snapshot-files-source 旧目录 --snapshot-files-target 新目录] [--report report.json]`：自动迁移目标空库 schema（0001→0007）、保留用户/Key 哈希/会话/额度/审计/实验等原 ID 与值、旧 LocalDateTime/LocalDate 按 `Asia/Shanghai` 转为 epoch ms 与 `YYYY-MM-DD`；拒绝覆盖非空目标（除非显式 `--replace-existing`）；报告含逐表行数与规范化哈希、登录 BCrypt 校验、API Key 鉴权校验、归档会话可读与可恢复性、审计/切换分页样本、当日额度、本地归档文件复制校验；不输出密码/明文 Key；PostgreSQL 目标导入后自动同步 serial 序列。
 
 ## 测试与检查
 
@@ -114,7 +117,7 @@ python -m app
 .\.venv\Scripts\python.exe -m compileall -q app
 ```
 
-当前 87 项测试通过（未配置 `TEST_DATABASE_URL` 时 83 passed + 4 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0007 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）、多级策略继承与审计、七条调度规则灰度权重与解释接口、策略额度/请求窗口/优先级在运行时的生效、治理报表/趋势/导出/分批清理与租约、快照差异/HTML 可视化/下载、本地与 S3(模拟) 归档的 SHA-256 校验/恢复验证/生命周期/审计、流量记录（日/维度/小时/token/成本/延迟分桶）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型与残差区间校准、阈值校准报告、CANARY/OBSERVATION 实验（守卫回滚/规则漂移/采纳）、定时计划启动与对比/复盘 HTML 转义、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性。
+当前 90 项测试通过（未配置 `TEST_DATABASE_URL` 时 86 passed + 4 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0007 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）、多级策略继承与审计、七条调度规则灰度权重与解释接口、策略额度/请求窗口/优先级在运行时的生效、治理报表/趋势/导出/分批清理与租约、快照差异/HTML 可视化/下载、本地与 S3(模拟) 归档的 SHA-256 校验/恢复验证/生命周期/审计、流量记录（日/维度/小时/token/成本/延迟分桶）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型与残差区间校准、阈值校准报告、CANARY/OBSERVATION 实验（守卫回滚/规则漂移/采纳）、定时计划启动与对比/复盘 HTML 转义、旧库只读导出/ETL 导入（SQLite 与 PostgreSQL 源/目标、缺失旧表跳过、时区转换、哈希核对、登录/Key/归档恢复/分页/当日额度检查、归档文件复制校验、非空目标保护与幂等重导）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性/ETL 序列同步。
 
 SQLite 容量相关：默认 `RELAY_SQLITE_SYNCHRONOUS=FULL`；高并发场景可设为 `NORMAL`（WAL 模式下实测吞吐约提升 2.8 倍，极端断电可能丢失最后事务）。备份恢复脚本：`python scripts/backup_sqlite.py --source data/relay.db --output-dir backups`，恢复前须停止服务并追加 `--yes`：`python scripts/restore_sqlite.py --backup <file> --target data/relay.db --yes`。
 
