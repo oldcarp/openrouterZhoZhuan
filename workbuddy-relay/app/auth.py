@@ -146,6 +146,35 @@ class AuthService:
                 "apiKey": None,
             }
 
+    def change_password(self, user_id: str, old_password: str, new_password: str) -> None:
+        if len(new_password) < 8:
+            raise ApiError.bad_request("新密码长度不能少于 8 位")
+        if len(new_password.encode("utf-8")) > 72:
+            raise ApiError.bad_request("新密码不能超过 72 字节")
+        with self.database.engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(USERS.c.password_hash, USERS.c.enabled).where(USERS.c.id == user_id)
+                )
+                .mappings()
+                .first()
+            )
+            if not row or not row["enabled"]:
+                raise ApiError.unauthorized("用户不存在或已禁用")
+            if not bcrypt.checkpw(
+                old_password.encode("utf-8"), row["password_hash"].encode("utf-8")
+            ):
+                raise ApiError.bad_request("旧密码不正确")
+            conn.execute(
+                USERS.update()
+                .where(USERS.c.id == user_id)
+                .values(
+                    password_hash=bcrypt.hashpw(
+                        new_password.encode("utf-8"), bcrypt.gensalt()
+                    ).decode("utf-8")
+                )
+            )
+
     def issue_key(
         self,
         user_id: str,

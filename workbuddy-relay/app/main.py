@@ -12,6 +12,7 @@ from .alerts import AlertEvaluator
 from .api import (
     admin,
     admin_audit,
+    admin_backup,
     admin_operations,
     admin_sessions,
     auth,
@@ -163,6 +164,7 @@ def create_app(
     app.include_router(admin_audit.router)
     app.include_router(admin_sessions.router)
     app.include_router(admin_operations.router)
+    app.include_router(admin_backup.router)
     return app
 
 

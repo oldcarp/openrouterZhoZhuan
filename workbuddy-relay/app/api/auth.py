@@ -34,6 +34,11 @@ class CreateKeyRequest(BaseModel):
     rateLimitRpm: int = Field(default=0, ge=0, le=100_000)
 
 
+class ChangePasswordRequest(BaseModel):
+    oldPassword: str = Field(min_length=1, max_length=128)
+    newPassword: str = Field(min_length=8, max_length=128)
+
+
 def _public_limit(request: Request, services: ServicesDep) -> None:
     services.rate_limiter.check_public(request)
 
@@ -59,6 +64,17 @@ def login(
     _: PublicLimitDep,
 ) -> dict[str, Any]:
     return services.auth.login(body.username, body.password)
+
+
+@router.post("/password")
+def change_password(
+    body: ChangePasswordRequest,
+    identity: IdentityDep,
+    services: ServicesDep,
+) -> dict[str, Any]:
+    services.auth.change_password(identity.user_id, body.oldPassword, body.newPassword)
+    services.audit.record(identity, "user.password.change", "USER", identity.user_id, {})
+    return {"changed": True}
 
 
 @router.post("/keys")
