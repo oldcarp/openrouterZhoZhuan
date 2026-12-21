@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
@@ -151,8 +151,83 @@ class QuotaService:
                 total += 8
         return max(1, total)
 
-    def require_quota(
-        self, api_key_id: str, tokens: int, model_id: str | None = None
-    ) -> None:
+    def admin_snapshot(self, api_key_id: str) -> dict[str, Any]:
+        policy = self._effective(api_key_id)
+        today = self.business_date()
+        with self.database.engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(API_KEY_QUOTAS)
+                    .where(
+                        API_KEY_QUOTAS.c.api_key_id == api_key_id,
+                        API_KEY_QUOTAS.c.date == today,
+                    )
+                    .order_by(API_KEY_QUOTAS.c.model_id)
+                )
+                .mappings()
+                .all()
+            )
+        items = [
+            {
+                "modelId": row["model_id"],
+                "usedTokens": int(row["used_tokens"] or 0),
+                "tokenLimit": int(row["token_limit"] or 0),
+                "requestWindowUsed": int(row["request_window_used"] or 0),
+                "requestWindowLimit": int(row["request_window_limit"] or 0),
+            }
+            for row in rows
+        ]
+        return {
+            "apiKeyId": api_key_id,
+            "dailyTokenLimit": int(policy.daily_token_limit),
+            "requestWindowLimit": int(policy.request_window_limit),
+            "schedulingPriorityLimit": int(policy.scheduling_priority_limit),
+            "schedulingWeight": float(policy.scheduling_weight),
+            "totalUsedTokens": sum(item["usedTokens"] for item in items),
+            "totalRequests": sum(item["requestWindowUsed"] for item in items),
+            "items": items,
+        }
+
+    def admin_reset_today(self, api_key_id: str) -> int:
+        today = self.business_date()
+        with self.database.engine.begin() as conn:
+            result = conn.execute(
+                delete(API_KEY_QUOTAS).where(
+                    API_KEY_QUOTAS.c.api_key_id == api_key_id,
+                    API_KEY_QUOTAS.c.date == today,
+                )
+            )
+        return int(result.rowcount or 0)
+
+    def admin_quota_adjust(
+        self,
+        api_key_id: str,
+        daily_token_limit: Any,
+        request_window_limit: Any,
+        reset_today: bool,
+    ) -> dict[str, Any]:
+        if daily_token_limit is None and request_window_limit is None and not reset_today:
+            raise ApiError.bad_request("必须调整额度或指定 resetToday=true")
+        if daily_token_limit is not None and (
+            isinstance(daily_token_limit, bool)
+            or not isinstance(daily_token_limit, int)
+            or daily_token_limit < 0
+        ):
+            raise ApiError.bad_request("dailyTokenLimit 不能小于 0")
+        if request_window_limit is not None and (
+            isinstance(request_window_limit, bool)
+            or not isinstance(request_window_limit, int)
+            or request_window_limit < 0
+        ):
+            raise ApiError.bad_request("requestWindowLimit 不能小于 0")
+        if daily_token_limit is not None or request_window_limit is not None:
+            if self.policies is None:
+                raise ApiError.unavailable("策略服务不可用")
+            self.policies.update_quota_limits(api_key_id, daily_token_limit, request_window_limit)
+        if reset_today:
+            self.admin_reset_today(api_key_id)
+        return self.admin_snapshot(api_key_id)
+
+    def require_quota(self, api_key_id: str, tokens: int, model_id: str | None = None) -> None:
         if not self.has_quota(api_key_id, tokens, model_id=model_id):
             raise ApiError.rate_limited("API Key 当日额度不足")

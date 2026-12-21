@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from .alerts import AlertEvaluator
 from .api import (
     admin,
+    admin_access,
     admin_audit,
     admin_backup,
     admin_calibration,
@@ -220,6 +221,9 @@ def create_app(
     app.include_router(admin_governance.router)
     app.include_router(admin_capacity.router)
     app.include_router(admin_calibration.router)
+    app.include_router(admin_access.keys_router)
+    app.include_router(admin_access.quotas_router)
+    app.include_router(admin_access.users_router)
     app.include_router(compat_api.router)
     return app
 

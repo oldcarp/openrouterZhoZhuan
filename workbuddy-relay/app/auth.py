@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import secrets
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import bcrypt
 from sqlalchemy import func, select
@@ -250,6 +252,96 @@ class AuthService:
             if not row:
                 raise ApiError.not_found("API Key 不存在")
             conn.execute(API_KEYS.update().where(API_KEYS.c.id == key_id).values(enabled=False))
+
+    @staticmethod
+    def key_summary(row: Any, now_ms: int | None = None) -> dict[str, Any]:
+        expires_at = row["expires_at"]
+        current = utc_now_ms() if now_ms is None else now_ms
+        return {
+            "id": row["id"],
+            "userId": row["user_id"],
+            "prefix": row["prefix"],
+            "name": row["name"],
+            "enabled": bool(row["enabled"]),
+            "expired": expires_at is not None and int(expires_at) <= current,
+            "rateLimitRpm": int(row["rate_limit_rpm"] or 0),
+            "createdAt": row["created_at"],
+            "expiresAt": expires_at,
+            "lastUsedAt": row["last_used_at"],
+        }
+
+    def list_keys_page(
+        self, user_id: str | None = None, page: int = 0, size: int = 20
+    ) -> dict[str, Any]:
+        normalized_page = max(0, int(page))
+        normalized_size = min(100, max(1, int(size)))
+        conditions = []
+        if isinstance(user_id, str) and user_id.strip():
+            conditions.append(API_KEYS.c.user_id == user_id.strip())
+        count_query = select(func.count()).select_from(API_KEYS)
+        query = select(API_KEYS)
+        for condition in conditions:
+            count_query = count_query.where(condition)
+            query = query.where(condition)
+        query = (
+            query.order_by(API_KEYS.c.created_at.desc(), API_KEYS.c.id.desc())
+            .offset(normalized_page * normalized_size)
+            .limit(normalized_size)
+        )
+        with self.database.engine.connect() as conn:
+            total = int(conn.execute(count_query).scalar_one())
+            rows = conn.execute(query).mappings().all()
+        items = [self.key_summary(dict(row)) for row in rows]
+        return {
+            "page": normalized_page,
+            "size": normalized_size,
+            "totalElements": total,
+            "totalPages": math.ceil(total / normalized_size) if total else 0,
+            "items": items,
+        }
+
+    def find_key(self, key_id: str) -> dict[str, Any]:
+        with self.database.engine.connect() as conn:
+            row = conn.execute(select(API_KEYS).where(API_KEYS.c.id == key_id)).mappings().first()
+        if row is None:
+            raise ApiError.not_found("API Key 不存在")
+        return dict(row)
+
+    def set_key_enabled(self, key_id: str, enabled: bool) -> dict[str, Any]:
+        with self.database.engine.begin() as conn:
+            result = conn.execute(select(API_KEYS.c.id).where(API_KEYS.c.id == key_id)).first()
+            if result is None:
+                raise ApiError.not_found("API Key 不存在")
+            conn.execute(API_KEYS.update().where(API_KEYS.c.id == key_id).values(enabled=enabled))
+        return self.find_key(key_id)
+
+    def update_key_expiry(self, key_id: str, expires_at: int | None) -> dict[str, Any]:
+        with self.database.engine.begin() as conn:
+            result = conn.execute(select(API_KEYS.c.id).where(API_KEYS.c.id == key_id)).first()
+            if result is None:
+                raise ApiError.not_found("API Key 不存在")
+            conn.execute(
+                API_KEYS.update().where(API_KEYS.c.id == key_id).values(expires_at=expires_at)
+            )
+        return self.find_key(key_id)
+
+    def update_key_rate_limit(self, key_id: str, rate_limit_rpm: Any) -> dict[str, Any]:
+        if isinstance(rate_limit_rpm, bool) or rate_limit_rpm is None:
+            raise ApiError.bad_request("API Key 请求频率限制必须在 0 到 100000 之间")
+        try:
+            value = int(rate_limit_rpm)
+        except (TypeError, ValueError) as exc:
+            raise ApiError.bad_request("API Key 请求频率限制必须在 0 到 100000 之间") from exc
+        if value < 0 or value > 100_000:
+            raise ApiError.bad_request("API Key 请求频率限制必须在 0 到 100000 之间")
+        with self.database.engine.begin() as conn:
+            result = conn.execute(select(API_KEYS.c.id).where(API_KEYS.c.id == key_id)).first()
+            if result is None:
+                raise ApiError.not_found("API Key 不存在")
+            conn.execute(
+                API_KEYS.update().where(API_KEYS.c.id == key_id).values(rate_limit_rpm=value)
+            )
+        return self.find_key(key_id)
 
     def authenticate(self, raw_key: str | None) -> Identity:
         key = self._normalize_key(raw_key)
