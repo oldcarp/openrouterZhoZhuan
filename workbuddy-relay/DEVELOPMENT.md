@@ -213,6 +213,19 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 40 分钟本地长稳 soak（production + SQLite FULL + mock 上游，并发 20、10% SSE）：**93,060 请求全部 200**，38.75 RPS，P50 476ms / P95 868ms / P99 1145ms，进程 RSS 86.89–90.21MB 无增长，结束时 `relay_locks` 槽位残留 0，`relay_upstream_queue_rejected_total`=0；日志无 ERROR。
 - 限制：本机无管理员权限、Windows 防火墙默认拦截入站、家宽 NAT 且无账号隧道不可用，PG 仅回环监听，WorkBuddy 云沙箱无法直连；WB-08/WB-06/WB-04 仍需平台能力。详见测试报告 §11。
 
+### 3.1.16 第十六轮：WP-4 治理清理/快照/归档校验定时调度循环（2026-12-21 晚）
+
+- 新增 `app/governance_scheduler.py`（`GovernanceScheduler`），并由 `main.py` lifespan 在 `RELAY_BACKGROUND_TASKS_ENABLED=true` 时启动三条独立循环（首跑延迟与间隔均可配置）：
+  - 清理：`run_scheduled_cleanup()` 在 `RELAY_GOVERNANCE_ENABLED` 下以 `relay_locks` 锁定 `data-governance-cleanup`，调用 `GovernanceService._execute_cleanup(False)`；锁占用/禁用返回 None；异常记录运维事件 `gov_cleanup_schedule_failed`（failed）。
+  - 快照：`run_scheduled_snapshot()` 在 `RELAY_GOVERNANCE_SNAPSHOT_ENABLED` 下锁定 `governance-report-snapshot`，生成 `triggerType=SCHEDULED` 快照并写审计 `governance.snapshot.auto_create`（details triggerType/datasetCount/totalRows/eligibleRows/archiveStatus/archiveTarget/archiveLocation/payloadHash/payloadSizeBytes）；归档状态 FAILED 记 `gov_snapshot_archive_failed`（degraded），创建异常记 `gov_snapshot_create_failed`（failed）。
+  - 归档对象校验：`run_scheduled_archive_verification()` 在 `RELAY_GOVERNANCE_VERIFICATION_ENABLED` 下锁定 `governance-archive-verification`，按 `RELAY_GOVERNANCE_VERIFICATION_BATCH_SIZE` 与 `RELAY_GOVERNANCE_RESTORE_VERIFICATION_ENABLED` 调 `verify_batch`；写审计 `governance.archive_objects.verify_batch`（job/processed/healthy/failed/restoreRequested/restoreHealthy）；失败或恢复校验不完整记 `gov_archive_verify_failed`（degraded），任务异常记 `gov_archive_verify_job_failed`（failed）。
+  - 运维事件类型统一 ≤32 字符以符合 `operational_events.event_type` 列限制（原 Java 长名在 SQLite 可用但在 PG 会超长）。
+- `GovernanceService` 新增 `scheduled_cleanup()`；`SnapshotArchiveService.verify_batch(limit, restore=None)` 支持按配置控制恢复校验，候选排序改为「未校验优先（按 archivedAt 升序）→ 其余按 last_verified_at 升序」，默认批大小取 `RELAY_GOVERNANCE_VERIFICATION_BATCH_SIZE`。
+- 配置新增（`.env.example` 已同步）：`RELAY_GOVERNANCE_ENABLED`（已有）、`RELAY_GOVERNANCE_INITIAL_DELAY_SECONDS=120`、`RELAY_GOVERNANCE_CLEANUP_INTERVAL_SECONDS=86400`、`RELAY_GOVERNANCE_SNAPSHOT_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`（86400/300）、`RELAY_GOVERNANCE_VERIFICATION_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`（86400/300）、`RELAY_GOVERNANCE_VERIFICATION_BATCH_SIZE=20`、`RELAY_GOVERNANCE_RESTORE_VERIFICATION_ENABLED=true`。
+- 测试 `tests/integration/test_wp4_governance_scheduler.py` 3 项：清理（租约占用跳过、旧审计清理 2 行、禁用跳过、失败事件）、快照（租约占用跳过、SCHEDULED 归档与自动审计、payload 含 capacityForecast/hourlyCapacity、禁用跳过、归档失败 degraded、创建失败 failed、管理员列表可见）；归档校验（批大小 2 分两轮、未校验优先、恢复校验、审计、删除归档文件后 MISSING+降级事件、禁用跳过、任务异常 failed、空批次）；lifespan 启用后台任务后自动执行清理/快照/校验并产生 SCHEDULED 快照与两类审计。
+- 全量 `pytest` **97 passed**（配 PG + Java 演练环境）/ 96 passed + 1 skipped（仅 PG）/ 92 passed + 5 skipped（无 PG 无 Java）；ruff、compileall 通过；代码提交 `4570649`。
+- 重新发布（PID 5711，`verified=true`）并线上检查：`/actuator/health`、`/v1/admin/governance/report`、`/v1/admin/governance/snapshots` 均 200，服务启动正常；定时任务默认首跑延迟为 120s（清理）/300s（快照）/300s（归档校验），线上实际触发效果由离线 lifespan 集成测试覆盖。
+
 ### 3.1.15 第十五轮：WP-3 收尾——管理员 Key、配额与租户路由（2026-12-21 晚）
 
 - 新增 `app/api/admin_access.py`（三组管理员路由，全部 `AdminDep` 鉴权）并注册到 `main.py`：

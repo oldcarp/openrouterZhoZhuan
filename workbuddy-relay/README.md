@@ -30,7 +30,7 @@ WorkBuddy 侧交接开发与测试清单见 [WORKBUDDY_DEV_TEST_CHECKLIST.md](WO
 - 真实上游兼容：429 优先采用响应 `Retry-After`，再回退配置退避时间。
 - WP-2～WP-7 已落地：协议兼容层（Responses/Legacy/Azure/Anthropic/Gemini/Ollama）、多级策略与七条调度规则、治理报表/清理/趋势/导出/快照与 S3 归档、流量画像（日/维度/小时 + token/成本/延迟直方图）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型（LOO 残差区间校准）、阈值校准报告、CANARY/OBSERVATION 实验与计划（守卫回滚、漂移检测、对比与 HTML 复盘、定时评估）、旧 Java SQLite/PostgreSQL 只读导出与 ETL 导入比对、真实冒烟脚本与切换/回滚自动化演练及操作手册。
 
-后续可选收尾：WP-3 `keys/quotas/tenant` 路由尾巴、WP-4 治理清理/快照定时调度循环，以及拿到旧 Java 生产库后在目标环境按手册执行真实切换/回切演练。
+后续可选收尾：拿到旧 Java 生产库后在目标环境按手册执行真实切换/回切演练，以及真实 S3 目标 verify。
 
 ## 本地启动
 
@@ -101,6 +101,10 @@ python -m app
   - `GET /v1beta/models`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:streamGenerateContent`（`?alt=sse`，`x-goog-api-key`/`?key=`/Bearer）
   - `GET /api/tags|version|ps`、`POST /api/show|chat|generate`（Ollama NDJSON，匿名回环仅 `RELAY_COMPAT_ANONYMOUS_LOOPBACK=true` 时允许）
 - WP-4 数据治理（管理员）：`GET /v1/admin/governance/report`、`POST /cleanup?dryRun=`、`GET /trends`、`GET /export`；`/snapshots` 创建/列表/详情/diff/visualize/download/archive 与 `/archive-objects` verify/restore-verify/verify-batch/stats/lifecycle-policy（详见测试报告 §17，趋势已接入容量预测、快照已写入小时容量）。
+- WP-4 治理定时任务（随服务启动，`relay_locks` 租约互斥，配置见 `.env.example`）：
+  - 清理：`RELAY_GOVERNANCE_ENABLED`、`RELAY_GOVERNANCE_INITIAL_DELAY_SECONDS`（默认 120）、`RELAY_GOVERNANCE_CLEANUP_INTERVAL_SECONDS`（默认 86400），失败写运维事件 `gov_cleanup_schedule_failed`。
+  - 快照：`RELAY_GOVERNANCE_SNAPSHOT_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`（默认 300s 首跑 + 86400s），生成 `SCHEDULED` 快照并审计 `governance.snapshot.auto_create`，归档失败/创建失败写 `gov_snapshot_archive_failed`（degraded）/`gov_snapshot_create_failed`（failed）。
+  - 归档对象校验：`RELAY_GOVERNANCE_VERIFICATION_ENABLED/INTERVAL_SECONDS/INITIAL_DELAY_SECONDS`、`RELAY_GOVERNANCE_VERIFICATION_BATCH_SIZE`（默认 20，优先未校验后再按最久未校验排序）、`RELAY_GOVERNANCE_RESTORE_VERIFICATION_ENABLED`；写审计 `governance.archive_objects.verify_batch`，失败/恢复校验不完整写 `gov_archive_verify_failed`（degraded）或 `gov_archive_verify_job_failed`（failed）。
 - WP-5 容量与校准（管理员）：
   - `GET /v1/admin/capacity/report?days=`（模型容量画像、并发/上下文/流量权重建议）
   - `GET /v1/admin/capacity/forecast?days=&horizonDays=`（日预测、增长率、并发风险、维度拆分）
@@ -124,7 +128,7 @@ python -m app
 .\.venv\Scripts\python.exe -m compileall -q app
 ```
 
-当前 94 项测试通过（配置本机 PostgreSQL `TEST_DATABASE_URL` 与旧 Java 演练环境变量 `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN` 时；仅配 PG 时 93 passed + 1 skipped，无 PG 无 Java 环境时 89 passed + 5 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0007 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）、多级策略继承与审计、七条调度规则灰度权重与解释接口、策略额度/请求窗口/优先级在运行时的生效、管理员 Key 分页/详情/吊销/启用/过期/限流与审计、管理员配额快照/调整/重置当日与审计、用户租户分配与审计、治理报表/趋势/导出/分批清理与租约、快照差异/HTML 可视化/下载、本地与 S3(模拟) 归档的 SHA-256 校验/恢复验证/生命周期/审计、流量记录（日/维度/小时/token/成本/延迟分桶）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型与残差区间校准、阈值校准报告、CANARY/OBSERVATION 实验（守卫回滚/规则漂移/采纳）、定时计划启动与对比/复盘 HTML 转义、旧库只读导出/ETL 导入（SQLite 与 PostgreSQL 源/目标、缺失旧表跳过、时区转换、哈希核对、登录/Key/归档恢复/分页/当日额度检查、归档文件复制校验、非空目标保护与幂等重导）、切换/回滚自动化演练（合成旧库与真实旧 Java 服务两种模式，生产模式 + 模拟上游 + 403/429 切换 + SSE/续接/归档恢复/备份/观察窗/旧库只读未污染/回滚重启旧服务校验）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性/ETL 序列同步。
+当前 97 项测试通过（配置本机 PostgreSQL `TEST_DATABASE_URL` 与旧 Java 演练环境变量 `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN` 时；仅配 PG 时 96 passed + 1 skipped，无 PG 无 Java 环境时 92 passed + 5 skipped），覆盖生产配置与启动失败矩阵、运行模式环境变量别名（`RELAY_RUNTIME_MODE`/`RUNTIME_MODE`）、数据库迁移冲突与 0001→0007 升级、修改密码与审计、管理员 SQLite 在线备份下载、应用内告警评估（滑动窗口/最小样本/阈值/恢复）、运维事件校验与汇总、运营日指标缓冲落库与聊天记账、Responses/Legacy/Azure/Anthropic/Gemini/Ollama 兼容入口与协议错误包装（含 `previous_response_id` 会话续接与 Ollama 回环匿名）、多级策略继承与审计、七条调度规则灰度权重与解释接口、策略额度/请求窗口/优先级在运行时的生效、管理员 Key 分页/详情/吊销/启用/过期/限流与审计、管理员配额快照/调整/重置当日与审计、用户租户分配与审计、治理报表/趋势/导出/分批清理与租约、治理定时清理/调度快照/归档对象批量校验（租约互斥、自动审计、失败/降级运维事件、应用 lifespan 接入）、快照差异/HTML 可视化/下载、本地与 S3(模拟) 归档的 SHA-256 校验/恢复验证/生命周期/审计、流量记录（日/维度/小时/token/成本/延迟分桶）与调度 `traffic_performance` 实时评分、容量日报/预测/小时模型与残差区间校准、阈值校准报告、CANARY/OBSERVATION 实验（守卫回滚/规则漂移/采纳）、定时计划启动与对比/复盘 HTML 转义、旧库只读导出/ETL 导入（SQLite 与 PostgreSQL 源/目标、缺失旧表跳过、时区转换、哈希核对、登录/Key/归档恢复/分页/当日额度检查、归档文件复制校验、非空目标保护与幂等重导）、切换/回滚自动化演练（合成旧库与真实旧 Java 服务两种模式，生产模式 + 模拟上游 + 403/429 切换 + SSE/续接/归档恢复/备份/观察窗/旧库只读未污染/回滚重启旧服务校验）、鉴权/角色/Key 哈希与吊销、凭证头优先级、模型刷新过滤（含经实测扩充的中国区可用免费模型白名单）、显式/未知模型策略、能力过滤、非流式与流式失败切换（429/403/4xx/5xx/超时/流中断）、额度与会话隔离、流式无 usage 时的额度收尾分片、切换审计权限、IP 转发头左右链解析、OpenRouter 客户端解析、共享租约/槽位互斥与心跳、管理审计脱敏、会话归档/恢复/清理边界、健康探测冷却（按 `last_probed_at` 计时，不受刷新影响）、Retry-After 解析、Prometheus 指标族、`/actuator/info` 运行时信息、日志敏感信息脱敏、SQLite 在线备份/恢复 CLI 与真实 PostgreSQL 并发迁移/租约/额度/限流原子性/ETL 序列同步。
 
 SQLite 容量相关：默认 `RELAY_SQLITE_SYNCHRONOUS=FULL`；高并发场景可设为 `NORMAL`（WAL 模式下实测吞吐约提升 2.8 倍，极端断电可能丢失最后事务）。备份恢复脚本：`python scripts/backup_sqlite.py --source data/relay.db --output-dir backups`，恢复前须停止服务并追加 `--yes`：`python scripts/restore_sqlite.py --backup <file> --target data/relay.db --yes`。
 

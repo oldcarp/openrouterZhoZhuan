@@ -568,3 +568,24 @@
   - 临时 Key：创建 200 → expiry 设置 200（expiresAt=1893456000000、expired=false）→ 清除 200（null）→ rate-limit 12（200）→ 100001 拒绝 400；quota GET 200 → PUT（daily=2000000、window=50）200 → effective 策略一致 → resetToday 200（used=0、requests=0）→ 空 body 400；revoke 后旧 Key 鉴权 401、enable 后恢复 200、最终清理吊销与删除临时策略 200。
   - 租户：`PUT /v1/admin/users/{userId}/tenant` 200 返回 `{user_id,tenant_id}`，非法格式 400。
   - 审计计数：api_key.revoke=3、api_key.enable=1、api_key.expiry.update=2、api_key.rate_limit.update=1、quota.adjust=1、quota.adjust.reset=1、user.tenant.update=1；未认证访问 `/v1/admin/keys` 401。
+
+## 23. 第十六轮：WP-4 治理清理/快照/归档校验定时调度循环（2026-12-21 晚）
+
+### 23.1 实现内容
+
+- 新增 `app/governance_scheduler.py`：`GovernanceScheduler` 三个任务方法（清理/快照/归档对象校验），`main.py` lifespan 在后台任务开启时启动三条独立循环，租约锁分别 `data-governance-cleanup`、`governance-report-snapshot`、`governance-archive-verification`（`relay_locks`）。
+- 清理：`RELAY_GOVERNANCE_ENABLED` + 首跑/间隔配置；执行非 dry-run 分批清理；失败写事件 `gov_cleanup_schedule_failed`（failed）。
+- 快照：`SCHEDULED` 触发、自动归档、自动审计 `governance.snapshot.auto_create`；归档 FAILED 写 `gov_snapshot_archive_failed`（degraded），创建异常写 `gov_snapshot_create_failed`（failed）。
+- 归档校验：批量按配置大小与恢复校验开关执行，优先未校验对象；审计 `governance.archive_objects.verify_batch`；异常/缺失对象写 `gov_archive_verify_failed`（degraded）或 `gov_archive_verify_job_failed`（failed）。
+- 运维事件类型压缩到 ≤32 字符以适配 `operational_events.event_type` 列（`gov_*`）。
+- `GovernanceService.scheduled_cleanup()`、`SnapshotArchiveService.verify_batch(limit, restore=None)` 及候选排序/默认批大小调整；`.env.example`/`README`/`DEVELOPMENT` 同步配置。
+- 测试 `tests/integration/test_wp4_governance_scheduler.py` 3 项；全量 `pytest` **97 passed**（配 PG + Java 演练环境，86.02s）/ 96 passed + 1 skipped（仅 PG）/ 92 passed + 5 skipped（无 PG 无 Java）；ruff、compileall 通过；代码提交 `4570649`。
+
+### 23.2 线上验证（重新发布，PID 5711，`verified=true`）
+
+- 发布成功；`/actuator/health`、`/v1/admin/governance/report`（10 数据集）、`/v1/admin/governance/snapshots` 均 200；新进程启动正常（RSS≈89.4MB），无启动错误。
+- 新定时循环默认首跑延迟：清理 120s、快照 300s、归档校验 300s（对应旧 Java 默认值）；线上启动后短时内不会立即产生定时快照，自动执行行为由离线集成测试（真实 lifespan 启动后台任务并在 1s 内完成 SCHEDULED 快照 + 校验审计）覆盖。
+
+### 23.3 剩余
+
+- 真实 S3 目标环境 verify（需真实 S3 凭据）；拿到真实旧 Java 生产库后按 `docs/CUTOVER_ROLLBACK_RUNBOOK.md` 执行真实切流/回切。
