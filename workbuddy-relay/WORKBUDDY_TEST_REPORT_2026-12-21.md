@@ -352,3 +352,21 @@
 
 - 平台能力项不变：WB-08（Secret 注入）、WB-06（可信代理/真实 IP）、WB-04（Authorization 透传）、WB-09 的云沙箱可达托管 PG。
 - 路线图剩余：WP-2 协议兼容层、WP-3 调度策略与治理、WP-4 数据治理/快照/S3 归档、WP-5 容量与校准、WP-6 旧数据 ETL、WP-7 正式切换演练（WP-1 收尾项已在本轮补齐）。
+
+## 14. 第八轮：遗留问题整改 + 开启云服务（2026-12-21 19:05–19:15）
+
+### 14.1 已完成的问题整改
+
+| 问题 | 处理 |
+|---|---|
+| 新实例管理员使用注册脚本里的测试口令 | 新增 `POST /v1/auth/password`（登录用户凭旧密码改密，新密码 ≥8 位且 ≤72 字节，写 `user.password.change` 审计）；线上改密完成：旧口令登录 **401**、新口令登录 **200**，新口令只存本机 `relay-infra/monitor/admin_creds.json`（不写入报告/仓库/日志） |
+| 平台 SQLite 备份留在同一沙箱磁盘，无法防沙箱级丢失（WB-09 风险） | 新增 `GET /v1/admin/backup/sqlite`（仅管理员；`sqlite3.Connection.backup()` 在线快照 + `integrity_check` + `backup.download` 审计；外部数据库模式返回 400）；线上已拉取首份沙箱外备份 `relay-infra/backups/relay-20261221-190914.db`（integrity=ok；users=1、api_keys=2、models=6、sessions=2、management_audit=4、operational_events=1、migrations=0001→0004） |
+| WB-05 文档不一致 / 官方资料核对 | 官网《云服务》确认高级版=50 个可开应用、150,000 资源点/月；云服务数据库经前端 SDK/HTTP API + RLS 访问、按资源点计费，不是 psycopg 直连的 PostgreSQL；官方《部署》给出 CloudBase、腾讯云 Lighthouse 等可自管环境变量/数据库/代理的生产级部署方式（轻量发布沙箱不提供这些） |
+| 测试与基线 | `pytest` **67 passed**（配本机 PG）/ 63 passed + 4 skipped（无 PG）；ruff、compileall、pip check 通过；重新发布后 `/actuator/info` pid 3640、新接口线上验证通过 |
+
+### 14.2 云服务开启结果（应用：OpenRouter 中转 / `wbapp_cFEbCOxmm5O7ArGVz2Vbdv`）
+
+- `workbuddy_cloud_service activate`（reuse 该应用）：`activated=true`、`lifecycleState=active`、`billingStatus=normal`、`provisionStatus=assigned`；`reusedExisting=true`。
+- `publicConfig`：`resourceId=wbcs_S9bT5svjiTfVR3KtR5TGZF`、`endpoint=https://openrouter-relay-54907.app.workbuddy.host`、`oauthRelayBaseUrl=https://www.workbuddy.cn/v2/as/genie-baas/oauth`（`publishableKey` 为公开值，不写入报告）。
+- inspect 显示云服务 LLM 亦为启用状态（`accessMode=anonymous`，`followMode=authenticated`，默认模型 19 个，未授权额外模型）；当前应用未编写任何云服务 SDK 调用，云数据库为空，不消耗资源点。
+- 说明：云服务是「应用级」托管后端（数据库/认证/存储/LLM），与中转服务自身 SQLite/PG 数据层相互独立；开启不影响现有 `/v1/**` 与 SQLite 数据。
