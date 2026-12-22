@@ -16,6 +16,30 @@ def test_upstream_error_classification() -> None:
     assert classify_upstream(403, "model not available in your region").code == "region_blocked"
     assert classify_upstream(401, "bad key").code == "unauthorized"
     assert classify_upstream(504, "timeout").code == "timeout"
+    invalid = classify_upstream(
+        400, json.dumps({"error": {"message": "max_tokens is too large", "code": 400}})
+    )
+    assert invalid.code == "invalid_request"
+    assert "max_tokens is too large" in invalid.message
+    provider_error = classify_upstream(
+        400,
+        json.dumps(
+            {
+                "error": {
+                    "message": "Provider returned error",
+                    "code": 400,
+                    "metadata": {
+                        "provider_name": "Recursive",
+                        "raw": json.dumps(
+                            {"status": 400, "title": "Bad Request", "detail": "degraded"}
+                        ),
+                    },
+                }
+            }
+        ),
+    )
+    assert provider_error.code == "upstream_provider_error"
+    assert "Recursive" in provider_error.message and "degraded" in provider_error.message
 
 
 def test_to_api_error_maps_region_and_rate_limit() -> None:

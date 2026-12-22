@@ -650,3 +650,9 @@
 - 背景：分享链接被他人打开后，首页原有 curl 示例缺少 `sharecode`，API 请求会被平台边缘 403「链接不完整」；且未说明如何获取 Key、WorkBuddy 自定义模型 URL 需同时带 `key` 与 `sharecode`。
 - 改动：`app/api/home.py` 的 curl 示例统一追加 `?sharecode=<分享码>`；新增「分享与接入须知（必读）」区块（完整分享链接、403 原因、`/v1/auth/register?sharecode=` 取 Key、WorkBuddy 模型 URL `.../v1?key=<你的Key>&sharecode=<分享码>`、配置脚本、其他 API 客户端说明）；页面仍仅占位符、无真实凭据，CSP 不变。
 - 测试：`test_home_page.py` 更新断言；全量 `pytest` **102 passed**（配 PG + Java 演练环境），ruff/compileall 通过；文档同步更新 `README.md`、仓库根 `README.md`/`AGENTS.md` 及本报告。
+
+## 30. 上游 400「上游请求无效」排查与修复（2026-12-22 下午）
+
+- 线上证据：15:13:17 `~recursive/flint-latest:free` 出现 1 次非限流/非超时失败；当日 `recursive/flint-v1.1:free` 00:11 也有 2 次同类失败。DB 仅记录失败计数，旧代码 `classify_upstream` 丢弃了 HTTP 400 响应体，未能保留具体上游原因。
+- 根因：旧逻辑把所有 HTTP 400 当作客户端 `invalid_request` 并立即抛错不切换；OpenRouter 会把上游模型服务异常包装为 HTTP 400（`Provider returned error` + metadata），本应作为可切换的上游故障处理。
+- 修复与测试：`app/provider/openrouter.py` 提取并附带 400 错误详情、区分 `upstream_provider_error`；`app/relay.py` 非流式/流式自动切换该错误并降健康分；`tests/unit/test_provider.py` + `test_api_core.py` 覆盖；全量 `pytest` **103 passed**，ruff/compileall 通过。

@@ -180,6 +180,35 @@ def test_non_retryable_400_does_not_switch(client_factory) -> None:
     assert len(provider.chat_calls) == 1
 
 
+def test_provider_side_400_switches_instead_of_failing(client_factory) -> None:
+    provider = FakeProvider(
+        chat_queue=[
+            UpstreamError(
+                400,
+                "upstream_provider_error",
+                "上游模型服务异常: Provider returned error provider=Recursive",
+            ),
+            upstream_response(model="flint", content="recovered"),
+        ]
+    )
+    client, _, _ = client_factory(provider)
+    headers = auth_headers(register_user(client))
+    response = client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": "auto", "messages": [{"role": "user", "content": "hello"}]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["x_relay"]["switched"] is True
+    assert len(provider.chat_calls) == 2
+    switches = client.get("/v1/switches", headers=headers).json()
+    assert switches[0]["upstreamStatus"] == 400
+    assert switches[0]["errorType"] == "upstream_provider_error"
+    assert "Recursive" in switches[0]["errorMessage"]
+    services = client.app.state.services
+    assert services.models.find("z-ai/glm-5.3:free")["health_score"] == 0.0
+
+
 def test_streaming_failover_emits_x_relay_usage_and_done(client_factory) -> None:
     stream_lines = [
         "data: "

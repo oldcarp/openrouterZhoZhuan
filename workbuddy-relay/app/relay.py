@@ -279,9 +279,19 @@ class RelayService:
                             )
                             last_error = exc
                             break
+                        if exc.code == "upstream_provider_error":
+                            self.models.update_health(model["id"], 0.0)
+                            last_error = exc
+                            break
                         if exc.status_code in (400, 401) or (
                             exc.status_code == 403 and exc.code != "region_blocked"
                         ):
+                            logger.warning(
+                                "upstream request rejected model=%s status=%s detail=%s",
+                                model["id"],
+                                exc.status_code,
+                                exc.message[:320],
+                            )
                             raise exc.to_api_error() from exc
                         self.models.update_health(model["id"], 0.0)
                         last_error = exc
@@ -372,9 +382,19 @@ class RelayService:
                             )
                             last_error = exc
                             break
+                        if exc.code == "upstream_provider_error":
+                            self.models.update_health(model["id"], 0.0)
+                            last_error = exc
+                            break
                         if exc.status_code in (400, 401) or (
                             exc.status_code == 403 and exc.code != "region_blocked"
                         ):
+                            logger.warning(
+                                "upstream request rejected model=%s status=%s detail=%s",
+                                model["id"],
+                                exc.status_code,
+                                exc.message[:320],
+                            )
                             raise exc.to_api_error() from exc
                         self.models.update_health(model["id"], 0.0)
                         last_error = exc

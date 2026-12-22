@@ -1,11 +1,53 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 import httpx
 
 from ..config import Settings
 from ..errors import ApiError
+
+
+def _extract_error_detail(body: str) -> str:
+    """提取上游错误体中的可读细节（截断），便于客户端与运维定位 400 原因。"""
+    raw = (body or "").strip()
+    if not raw:
+        return ""
+    parts: list[str] = []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        error = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        message = error.get("message") or parsed.get("message")
+        if isinstance(message, str) and message.strip():
+            parts.append(message.strip())
+        metadata = error.get("metadata")
+        if isinstance(metadata, dict):
+            provider = metadata.get("provider_name")
+            if isinstance(provider, str) and provider.strip():
+                parts.append(f"provider={provider.strip()}")
+            inner = metadata.get("raw")
+            if isinstance(inner, str) and inner.strip():
+                inner_parsed = None
+                try:
+                    inner_parsed = json.loads(inner)
+                except (TypeError, ValueError):
+                    pass
+                if isinstance(inner_parsed, dict):
+                    detail = inner_parsed.get("detail") or inner_parsed.get("title")
+                    status = inner_parsed.get("status")
+                    if detail:
+                        prefix = f"status={status} " if status else ""
+                        parts.append(f"{prefix}{detail}")
+                else:
+                    parts.append(inner.strip())
+    else:
+        parts.append(raw)
+    text = " ".join(" ".join(parts).split())
+    return text[:280]
 
 
 @dataclass
@@ -42,7 +84,17 @@ def classify_upstream(status: int, body: str, retry_after_ms: int = 0) -> Upstre
     if status == 401:
         return UpstreamError(status, "unauthorized", "上游鉴权失败")
     if status == 400:
-        return UpstreamError(status, "invalid_request", "上游请求无效")
+        detail = _extract_error_detail(body)
+        provider_error = (
+            "provider returned error" in normalized
+            or '"provider_name"' in normalized
+            or ('"metadata"' in normalized and '"raw"' in normalized)
+        )
+        suffix = f": {detail}" if detail else ""
+        if provider_error:
+            # OpenRouter 会把上游模型服务异常（如 DEGRADED/Bad Request）包成 400
+            return UpstreamError(status, "upstream_provider_error", f"上游模型服务异常{suffix}")
+        return UpstreamError(status, "invalid_request", f"上游请求无效{suffix}")
     if status in (408, 504):
         return UpstreamError(status, "timeout", "上游处理超时")
     return UpstreamError(status, "upstream_error", f"上游异常: {status}")

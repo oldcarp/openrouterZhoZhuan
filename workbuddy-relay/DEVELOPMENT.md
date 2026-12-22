@@ -570,3 +570,8 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - Secret 只能经环境变量注入；日志/错误/审计不得输出 Key 原文。
 - 新增依赖锁定到 `requirements.txt` / `requirements-dev.txt`。
 - 每个工作包完成后更新本文的“当前进度”“验证结果”“已知限制”和根目录重写方案。
+### 3.1.22 第二十二轮：上游 400 错误细分与 Provider 错误自动切换（2026-12-22 下午）
+
+- 线上排查：2026-12-22 15:13:17 出现一次「上游请求无效」，DB 流量记录显示 `~recursive/flint-latest:free` 当日 67 attempts / 1 失败（非 429/403/超时，15:13:17 发生）；`recursive/flint-v1.1:free` 当日另有 2 次同类失败（00:11）。客户端请求上下文约 460KB（约 12-15 万 tokens，低于模型 262K 上下文上限），属于 OpenRouter/Provider 返回 HTTP 400 被旧逻辑统一当成客户端参数错误并直接终止。
+- 修复：`app/provider/openrouter.py` 解析上游 400 错误体（message/provider_name/raw detail，截断 280 字符）并写入错误消息；识别 OpenRouter 包装的 provider 错误（`Provider returned error` / metadata.provider_name/raw）为 `upstream_provider_error`，其余仍为 `invalid_request`；`app/relay.py` 非流式/流式遇到 `upstream_provider_error` 降健康分并自动切换下一候选，不再直接抛 400；真正的 `invalid_request/unauthorized` 仍直接返回并在日志记录模型与细节。
+- 测试：`tests/unit/test_provider.py` 补充 400 分类断言；`tests/integration/test_api_core.py` 新增 `test_provider_side_400_switches_instead_of_failing`；全量 `pytest -q` **103 passed**（PG + Java），ruff/compileall 通过。
