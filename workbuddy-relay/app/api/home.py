@@ -23,6 +23,7 @@ def render_home(version: str) -> str:
         ("GET", "/actuator/health", "健康检查（status=UP）"),
         ("GET", "/actuator/info", "版本与运行时信息"),
         ("GET", "/actuator/prometheus", "Prometheus 指标"),
+        ("POST", "/v1/auth/register", "注册账号并获取 API Key（公开入口）"),
         ("GET", "/v1/models", "可用模型列表"),
         ("POST", "/v1/chat/completions", "OpenAI Chat 聊天（非流式 / SSE 流式）"),
         ("POST", "/v1/responses", "OpenAI Responses 兼容入口"),
@@ -153,7 +154,8 @@ footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 0 2
   <div class="grid">
     <div class="card">
       <h2>快速开始</h2>
-      <p>这是一个 API 服务，根路径展示服务信息；所有接口需要携带 API Key。</p>
+      <p>这是一个 API 服务，根路径展示服务信息。业务接口（<code>/v1/**</code>）需要携带 API Key；
+      本页、<code>/docs</code>、<code>/openapi.json</code>、健康与指标端点、注册接口为公开入口。</p>
       <div class="actions">
         <a class="btn primary" href="/docs">打开 Swagger 文档</a>
         <a class="btn" href="/openapi.json">OpenAPI</a>
@@ -164,8 +166,8 @@ footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 0 2
       <h2>鉴权方式</h2>
       <p>WorkBuddy 平台域名下请使用 <code>x-relay-api-key</code> 请求头
       （平台网关会处理 Authorization）；无法自定义请求头时可用查询参数
-      <code>?key=&lt;Key&gt;</code>；本地或自托管环境也可使用
-      <code>Authorization: Bearer &lt;Key&gt;</code>。</p>
+      <code>?key=&lt;Key&gt;</code>（其优先级高于被网关改写的其他头）；
+      本地或自托管环境也可使用 <code>Authorization: Bearer &lt;Key&gt;</code>。</p>
       <pre><code>curl -H "x-relay-api-key: &lt;YOUR_API_KEY&gt;" \\
   "https://&lt;当前域名&gt;/v1/models?sharecode=&lt;分享码&gt;"</code></pre>
     </div>
@@ -186,8 +188,14 @@ footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 0 2
       分享给他人时请发送带 <code>sharecode</code> 的完整分享链接（形如
       <code>https://&lt;当前域名&gt;/?sharecode=&lt;分享码&gt;</code>），不要只发域名；
       缺少分享码时平台会直接返回 403「链接不完整」，请求不会到达本服务。
-      浏览器打开完整链接后可直接访问本页；<b>curl、SDK、WorkBuddy 自定义模型等 API 请求</b>
-      必须在每个请求 URL 中带上 <code>sharecode=&lt;分享码&gt;</code>。
+      浏览器打开完整链接后可直接访问本页；在 WorkBuddy 平台域名下，<b>curl、SDK、WorkBuddy
+      自定义模型等 API 请求</b>必须在每个请求 URL 中带上
+      <code>sharecode=&lt;分享码&gt;</code>。
+    </div>
+    <div class="note" style="margin-top:12px">
+      平台边缘 WAF 还可能拦截请求体中带攻击特征的片段（例如原始 HTML 脚本标签、SQL 注入片段等），
+      命中时直接返回 403「WAF拦截页面」，请求不会到达本服务且应用侧无法关闭。
+      遇到这种情况请清理对话上下文/请求内容后再试，或改用不受该 WAF 限制的部署域名。
     </div>
     <h2>1. 获取 API Key（可选）</h2>
     <p>可向分享者索取中转 Key，或自行注册获取（响应中的

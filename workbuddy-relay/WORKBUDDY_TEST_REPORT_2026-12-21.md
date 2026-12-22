@@ -674,3 +674,8 @@
 - 现象：16:05 发布后 Codex 长工具请求被调度到 nemotron lightning；该模型在 Windows PS shell 下反复生成 bash/cmd 语法（`chcp ... >nul`、bash heredoc、`cat > /tmp`）导致空转；flint 历史会话明显更兼容该环境。
 - 修复：`app/models/service.py` `model_priority_tier()` 分层（flint/glm=0、nemotron=20、其他=50、liquid=99），线上已有模型通过管理员接口同步为相同优先级；补充优先级单元测试、更新 WP3 长上下文工具请求选 flint 回归测试、修复 WP5 校准灰度测试偶发样本分组为空的问题。
 - 结果：全量 `pytest` **110 passed**（PG + Java），ruff/compileall 通过；发布后线上调度应优先 flint，nemotron 作为次选，liquid 兜底。
+
+## 34. 首页信息核对修正（2026-12-22 晚，本地待发布）
+
+- 核对线上首页：`/docs`、`/openapi.json`、`/actuator/health|info|prometheus`、`/v1/models`、`/api/tags`、`/v1/sessions` 状态与说明一致；鉴权与分享占位符正确。
+- 修正两处：①「所有接口需要 API Key」改为区分业务接口与公开入口，并补充注册端点；②补充平台 WAF 对含攻击特征请求体返回 403「WAF拦截页面」的说明。`test_home_page.py` 已更新，110 项全量基线不变。

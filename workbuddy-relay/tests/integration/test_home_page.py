@@ -21,7 +21,10 @@ def test_home_page_is_friendly_and_hides_secrets(client_factory) -> None:
     assert "key=&lt;你的Key&gt;&amp;sharecode=&lt;分享码&gt;" in body
     assert "/v1/auth/register?sharecode=" in body
     assert "configure_client_model.py" in body
+    assert "WAF" in body
+    assert "业务接口" in body and "公开入口" in body
     assert "链接不完整" in body
+    assert "<script" not in body.lower()
     assert token not in body
     # 页面只展示占位符，不泄露任何真实分享码/Key
     docs = client.get("/docs")

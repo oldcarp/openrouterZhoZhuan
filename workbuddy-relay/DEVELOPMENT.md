@@ -595,3 +595,9 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 现象：修复 context_fit 后长工具请求优先走 nemotron（priority=1），但 nemotron lightning/ultra 在 Codex 的 Windows PS shell 环境中反复输出 cmd/bash 语法（`chcp 65001 >nul`、`python3 << 'PYEND'`、`cat > /tmp`），导致空正文/坏命令循环；线上统计 lightning 59 会话仅 6 个有正文、27 个坏语法，而 flint 120 个旧会话全部有正文且仅 1 个坏语法。
 - 修复：`app/models/service.py` 新增 `model_priority_tier()`：`recursive/flint` 与 `glm` 优先级 0，`nemotron` 优先级 20，其他 50，`liquid`（1.7B）99；`parse_openrouter_model` 使用该分层，管理员仍可覆盖（刷新保留）。线上既有模型按同策略通过管理员优先级接口同步。
 - 测试：`test_scheduling.py` 新增优先级分层断言；WP3 集成测试更新为长上下文工具请求选 flint；顺带修复 `test_wp5_capacity_calibration.py` 灰度桶分配偶发全落同一组导致的 flaky；全量 `pytest` **110 passed**（PG + Java），ruff/compileall 通过。
+
+### 3.1.26 第二十六轮：首页信息核对修正（2026-12-22 晚）
+
+- 核对线上首页：端点、鉴权、注册示例、分享/客户端接入说明均可用；发现「所有接口都需要 API Key」表述不准确（首页、`/docs`、`/openapi.json`、健康/指标、注册接口为公开入口），且未说明平台 WAF 可能拦截含攻击特征请求体。
+- 修正：`app/api/home.py` 明确业务接口与公开入口边界；端点表补充 `POST /v1/auth/register`；补充 WAF 拦截 403 说明（应用不可关闭，需清理上下文或换非平台域名）；强调 `?key=` 优先级高于被网关改写的头。
+- 测试 `test_home_page.py` 更新并通过；全量测试基线保持 110 项；本地待发布。
