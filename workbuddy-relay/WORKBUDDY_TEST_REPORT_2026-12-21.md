@@ -668,3 +668,9 @@
 - 现象：Codex 每轮携带 ~120-170K tokens 历史，在 flint Provider 400 降健康后，`context_fit` 规则重罚 1M 上下文模型，使请求持续命中 262K 的 `liquid/lfm-3-1.7b:free`（1.7B 弱模型），出现空正文 + 重复失败工具调用循环；已临时禁用 liquid 缓解。
 - 修复：`app/scheduling.py` context_fit 在 `available >= required` 时返回 0，不再按富余比例罚分；不足时保持原阶梯罚分。
 - 测试：`tests/unit/test_scheduling.py` 1 项 + `test_wp3_policies_scheduling.py` 2 项；全量 `pytest` **109 passed**（PG + Java），ruff/compileall 通过。
+
+## 33. 模型优先级分层与 Windows 工具兼容（2026-12-22 下午）
+
+- 现象：16:05 发布后 Codex 长工具请求被调度到 nemotron lightning；该模型在 Windows PS shell 下反复生成 bash/cmd 语法（`chcp ... >nul`、bash heredoc、`cat > /tmp`）导致空转；flint 历史会话明显更兼容该环境。
+- 修复：`app/models/service.py` `model_priority_tier()` 分层（flint/glm=0、nemotron=20、其他=50、liquid=99），线上已有模型通过管理员接口同步为相同优先级；补充优先级单元测试、更新 WP3 长上下文工具请求选 flint 回归测试、修复 WP5 校准灰度测试偶发样本分组为空的问题。
+- 结果：全量 `pytest` **110 passed**（PG + Java），ruff/compileall 通过；发布后线上调度应优先 flint，nemotron 作为次选，liquid 兜底。

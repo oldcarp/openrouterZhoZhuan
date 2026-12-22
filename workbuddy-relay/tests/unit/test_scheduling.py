@@ -1,6 +1,28 @@
 from __future__ import annotations
 
+from app.models.service import model_priority_tier, parse_openrouter_model
 from app.scheduling import REQUEST_TOOL_CALL, SchedulingContext, rule_score
+
+
+def test_model_priority_tiers_prefer_shell_compatible_models() -> None:
+    assert model_priority_tier("recursive/flint-v1.1:free") == "0"
+    assert model_priority_tier("~recursive/flint-latest:free") == "0"
+    assert model_priority_tier("z-ai/glm-5.3:free") == "0"
+    assert model_priority_tier("nvidia/nemotron-3.5-lightning:free") == "20"
+    assert model_priority_tier("nvidia/nemotron-3-ultra-550b-a55b:free") == "20"
+    assert model_priority_tier("liquid/lfm-3-1.7b:free") == "99"
+    parsed = parse_openrouter_model(
+        {
+            "id": "recursive/flint-v1.1:free",
+            "name": "Flint",
+            "context_length": 262_144,
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": ["tools", "reasoning", "max_tokens"],
+            "pricing": {"prompt": "0", "completion": "0"},
+        }
+    )
+    assert parsed["priority"] == "0"
+    assert parsed["tools"] is True and parsed["reasoning"] is True
 
 
 def test_context_fit_does_not_penalize_sufficiently_large_context() -> None:

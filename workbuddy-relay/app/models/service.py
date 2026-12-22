@@ -77,6 +77,23 @@ def is_china_available(model_id: str) -> bool:
     )
 
 
+def model_priority_tier(model_id: str) -> str:
+    """默认优先级（数字越小越优先，管理员可覆盖）。
+
+    线上实测：GLM/Recursive flint 能遵循 Codex Windows PowerShell 环境并正确调用
+    工具；Nemotron 文本模型常在 PowerShell 中生成 bash/cmd 语法导致空转循环；
+    liquid 1.7B 模型工具调用能力弱，放最后兜底。
+    """
+    lowered = model_id.lower()
+    if "glm" in lowered or "recursive" in lowered:
+        return "0"
+    if "nemotron" in lowered:
+        return "20"
+    if "liquid" in lowered:
+        return "99"
+    return "50"
+
+
 def parse_openrouter_model(node: dict[str, Any]) -> dict[str, Any]:
     model_id = str(node.get("id") or "")
     architecture = node.get("architecture") or {}
@@ -88,7 +105,7 @@ def parse_openrouter_model(node: dict[str, Any]) -> dict[str, Any]:
     )
     reasoning = "reasoning" in parameters or "reasoning_effort" in parameters
     tools = "tools" in parameters or "tool_choice" in parameters
-    priority = "0" if "glm" in model_id else "1" if "nemotron" in model_id else "9"
+    priority = model_priority_tier(model_id)
     try:
         input_cost = float(pricing.get("prompt") or 0.0)
     except (TypeError, ValueError):

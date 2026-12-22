@@ -533,9 +533,7 @@ def test_runtime_scheduling_balances_usage_and_honors_priority(client_factory) -
     assert provider.chat_calls[4][1]  # 新请求已发出
 
 
-def test_long_context_tool_request_prefers_priority_model_not_barely_fitting(
-    client_factory,
-) -> None:
+def test_long_context_tool_request_prefers_shell_compatible_flint(client_factory) -> None:
     provider = FakeProvider(
         models=[
             refresh_model("~recursive/flint-latest:free", context_length=262_144),
@@ -557,7 +555,7 @@ def test_long_context_tool_request_prefers_priority_model_not_barely_fitting(
     )
     assert explained.status_code == 200, explained.text
     data = explained.json()
-    assert data["selectedModel"] == "nvidia/nemotron-3.5-lightning:free"
+    assert data["selectedModel"] == "~recursive/flint-latest:free"
     for candidate in data["candidates"]:
         fit = [r for r in candidate["rules"] if r["name"] == "context_fit"][0]
         assert fit["rawScore"] == 0.0

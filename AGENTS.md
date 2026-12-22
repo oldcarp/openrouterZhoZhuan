@@ -6,7 +6,7 @@
 - 关键文档：`workbuddy-relay/README.md`、`DEVELOPMENT.md`、`WORKBUDDY_TEST_REPORT_2026-12-21.md`（§22–§25 收尾）、`docs/CUTOVER_ROLLBACK_RUNBOOK.md`、`../WORKBUDDY_REWRITE_PLAN.md`。
 - 运行环境：Python 虚拟环境 `workbuddy-relay/.venv/Scripts/python.exe`；本机 PG `127.0.0.1:55432`（`relay-infra/relay-pg.env`）；旧 Java 构建工具 `relay-infra/tools/jdk-17.0.2`、`apache-maven-3.9.11`，产物 `target/openrouter-relay-1.0.0.jar`。
 - 线上应用：WorkBuddy `OpenRouter 中转`（`wbapp_cFEbCOxmm5O7ArGVz2Vbdv`），`https://openrouter-relay-54907.app.workbuddy.host/`；平台域名下鉴权用 `x-relay-api-key` 或查询参数 `?key=`，且所有 API 请求必须带 `?sharecode=`；根路径首页已含分享/注册 Key/curl/WorkBuddy 自定义模型 URL 与配置脚本说明。
-- 测试基线：配 `TEST_DATABASE_URL` + `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN` → **109 passed**；仅 PG 108 passed + 1 skipped；无 PG 无 Java 104 passed + 5 skipped；ruff/compileall 通过。
+- 测试基线：配 `TEST_DATABASE_URL` + `RELAY_LEGACY_JAR`/`RELAY_JAVA_BIN` → **110 passed**；仅 PG 109 passed + 1 skipped；无 PG 无 Java 105 passed + 5 skipped；ruff/compileall 通过。
 - 客户端接入：多设备运行 `workbuddy-relay/scripts/configure_client_model.py` 写入 `models.json`（URL 含 `key`+`sharecode`、自动备份、不打印密钥）；每日免费模型 00:00 刷新并每模型间隔 3 次探测按 ≥2/3 判定当日可用。
 - 备份：`relay-infra/backups/pull_online_backup.py` 每天 00:00（WorkBuddy 定时任务）拉线上 SQLite 备份到本机，保留 30 份；Windows 计划任务 `WorkBuddyRelayDailyBackup` 00:05 以 `--skip-if-today` 做双保险。
 - 尚未完成/外部条件：云厂商真实 S3 桶验证（已有 `scripts/verify_s3_archive.py` 和 rclone 实测）、真实旧 Java 生产库切流（rclone/本机演练已完成）；平台侧 WB-04/06/08/09 限制见测试报告。

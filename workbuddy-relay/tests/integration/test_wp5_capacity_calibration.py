@@ -245,6 +245,30 @@ def test_calibration_experiment_observation_canary_and_review(client_factory) ->
     assert client.post("/v1/models/refresh", headers=headers).status_code == 200
     others = [_register(client, f"user-{index}") for index in range(8)]
 
+    def _canary_bucket(key_id: str) -> int:
+        return scheduling.canary_bucket(
+            scheduling.SchedulingContext(
+                pool="text",
+                api_key_id=key_id,
+                token_estimate=0,
+                required_priority=0,
+                request_weight=1.0,
+                required_context_tokens=1,
+                request_type="STANDARD",
+            )
+        )
+
+    # 25% 灰度下固定 9 个 Key 有小概率全落同一组；补注册直到两组都有样本
+    extra_index = 0
+    while True:
+        candidates_now = [admin, *others]
+        has_treatment = any(_canary_bucket(k["key_id"]) < 2500 for k in candidates_now)
+        has_control = any(_canary_bucket(k["key_id"]) >= 2500 for k in candidates_now)
+        if has_treatment and has_control:
+            break
+        extra_index += 1
+        others.append(_register(client, f"user-extra-{extra_index}"))
+
     # OBSERVATION 实验完整生命周期
     started = client.post(
         "/v1/admin/calibration/experiments",

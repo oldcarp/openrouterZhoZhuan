@@ -589,3 +589,9 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 背景：Codex 客户端历史约 120-170K tokens 的工具调用请求，在 flint 上游 400 被降健康后，调度 `context_fit` 对 1M 上下文模型（nemotron lightning/ultra）按富余倍数罚分 1.5，而 262K 模型仅罚 0.36，导致请求被持续路由到 1.7B 的 `liquid/lfm-3-1.7b:free`，产生空正文/重复失败工具调用循环。
 - 修复：`app/scheduling.py` 的 `context_fit` 在模型上下文足够（`available >= required`）时不再按富余倍数惩罚，返回 0；仅在不足时保留阶梯罚分。上下文富余的模型重新按健康/优先级/流量/配额自然排序，nemotron（priority=1）优先于 liquid（priority=9）。
 - 测试：新增 `tests/unit/test_scheduling.py`（context_fit 足够=0、不足>0.5、未知=1）；`test_wp3_policies_scheduling.py` 新增 2 项（1M+262K 工具长上下文选闪电；liquid 手动置可用仍不选弱模型）；全量 `pytest` **109 passed**（PG + Java），ruff/compileall 通过。
+
+### 3.1.25 第二十五轮：模型优先级分层与 Codex/Windows 工具兼容（2026-12-22 下午）
+
+- 现象：修复 context_fit 后长工具请求优先走 nemotron（priority=1），但 nemotron lightning/ultra 在 Codex 的 Windows PS shell 环境中反复输出 cmd/bash 语法（`chcp 65001 >nul`、`python3 << 'PYEND'`、`cat > /tmp`），导致空正文/坏命令循环；线上统计 lightning 59 会话仅 6 个有正文、27 个坏语法，而 flint 120 个旧会话全部有正文且仅 1 个坏语法。
+- 修复：`app/models/service.py` 新增 `model_priority_tier()`：`recursive/flint` 与 `glm` 优先级 0，`nemotron` 优先级 20，其他 50，`liquid`（1.7B）99；`parse_openrouter_model` 使用该分层，管理员仍可覆盖（刷新保留）。线上既有模型按同策略通过管理员优先级接口同步。
+- 测试：`test_scheduling.py` 新增优先级分层断言；WP3 集成测试更新为长上下文工具请求选 flint；顺带修复 `test_wp5_capacity_calibration.py` 灰度桶分配偶发全落同一组导致的 flaky；全量 `pytest` **110 passed**（PG + Java），ruff/compileall 通过。
