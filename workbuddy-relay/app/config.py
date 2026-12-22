@@ -66,6 +66,11 @@ class Settings(BaseSettings):
 
     relay_session_retention_days: int = Field(default=30, ge=1)
     relay_session_max_messages: int = Field(default=40, ge=1)
+    # 会话快照压缩：显式 session_id 会话最多保留 N 条/字节；
+    # 无 session_id 的隐式单次会话只保留最近尾部。
+    relay_session_max_bytes: int = Field(default=262_144, ge=512)
+    relay_session_implicit_max_messages: int = Field(default=4, ge=1, le=200)
+    relay_session_implicit_max_bytes: int = Field(default=16_384, ge=512)
     relay_session_archive_after_days: int = Field(default=7, ge=0)
     relay_session_archive_batch_size: int = Field(default=200, ge=1, le=1_000)
     relay_session_cleanup_enabled: bool = True

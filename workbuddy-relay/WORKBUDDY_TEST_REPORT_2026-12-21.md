@@ -656,3 +656,9 @@
 - 线上证据：15:13:17 `~recursive/flint-latest:free` 出现 1 次非限流/非超时失败；当日 `recursive/flint-v1.1:free` 00:11 也有 2 次同类失败。DB 仅记录失败计数，旧代码 `classify_upstream` 丢弃了 HTTP 400 响应体，未能保留具体上游原因。
 - 根因：旧逻辑把所有 HTTP 400 当作客户端 `invalid_request` 并立即抛错不切换；OpenRouter 会把上游模型服务异常包装为 HTTP 400（`Provider returned error` + metadata），本应作为可切换的上游故障处理。
 - 修复与测试：`app/provider/openrouter.py` 提取并附带 400 错误详情、区分 `upstream_provider_error`；`app/relay.py` 非流式/流式自动切换该错误并降健康分；`tests/unit/test_provider.py` + `test_api_core.py` 覆盖；全量 `pytest` **103 passed**，ruff/compileall 通过。
+
+## 31. 会话存储膨胀优化（2026-12-22 下午，本地未发布）
+
+- 背景：排查线上 DB 达 ~61MB，248 个会话占 ~52MB；Codex 类客户端不带 `session_id`，每次携带完整历史（~460KB/457 条），每请求新建一行导致 O(N²) 存储增长。
+- 实现：`app/sessions.py` 增加会话快照压缩：隐式/派生会话最多 4 条、16KB；显式 `session_id` 会话最多 40 条、256KB；超长内容截断/最小占位，不改变本次发往上游的上下文。`app/relay.py` 支持 `conversation_id/thread_id/prompt_cache_key` 按用户派生稳定会话 ID 复用，且跨用户隔离。
+- 测试：`tests/integration/test_session_storage.py` 3 项；全量 `pytest` **106 passed**（PG + Java），ruff/compileall 通过；仅本地修改，未推送、未上线。

@@ -21,6 +21,7 @@ class SessionTurn:
     session_id: str
     effective_messages: list[dict[str, Any]]
     exists: bool
+    compact: bool = False
 
 
 class SessionService:
@@ -102,6 +103,7 @@ class SessionService:
         incoming_messages: list[dict[str, Any]],
         user_id: str,
         api_key_id: str,
+        compact: bool = False,
     ) -> SessionTurn:
         requested_id = session_id.strip() if session_id and session_id.strip() else None
         if requested_id:
@@ -128,10 +130,10 @@ class SessionService:
                     raise ApiError.not_found("会话不存在")
                 stored = self._load_messages(stored_row["messages_json"])
                 merged = self.merge_messages(stored, incoming_messages)
-                return SessionTurn(requested_id, merged, True)
-            return SessionTurn(requested_id, list(incoming_messages), False)
+                return SessionTurn(requested_id, merged, True, compact)
+            return SessionTurn(requested_id, list(incoming_messages), False, compact)
         new_id = "s-" + str(uuid.uuid4())
-        return SessionTurn(new_id, list(incoming_messages), False)
+        return SessionTurn(new_id, list(incoming_messages), False, True)
 
     def complete(
         self,
@@ -151,7 +153,7 @@ class SessionService:
         messages = [*turn.effective_messages, assistant]
         now = utc_now_ms()
         expires_at = now + self.settings.relay_session_retention_days * 86_400_000
-        encoded = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+        snapshot, encoded = self._snapshot_payload(turn, messages)
         with self.database.engine.begin() as conn:
             existing = conn.execute(
                 select(SESSIONS.c.id).where(SESSIONS.c.id == turn.session_id)
@@ -163,7 +165,7 @@ class SessionService:
                     .values(
                         current_model=model_id,
                         messages_json=encoded,
-                        message_count=len(messages),
+                        message_count=len(snapshot),
                         updated_at=now,
                         expires_at=expires_at,
                     )
@@ -194,12 +196,59 @@ class SessionService:
                     current_model=model_id,
                     status="active",
                     messages_json=encoded,
-                    message_count=len(messages),
+                    message_count=len(snapshot),
                     created_at=created_at,
                     updated_at=now,
                     expires_at=expires_at,
                 )
             )
+
+    def _snapshot_payload(
+        self, turn: SessionTurn, messages: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], str]:
+        """按保留策略压缩会话快照（不影响本次已发送给上游的上下文）。"""
+        if turn.compact:
+            max_messages = self.settings.relay_session_implicit_max_messages
+            max_bytes = self.settings.relay_session_implicit_max_bytes
+        else:
+            max_messages = self.settings.relay_session_max_messages
+            max_bytes = self.settings.relay_session_max_bytes
+        kept = list(messages[-max_messages:]) if len(messages) > max_messages else list(messages)
+        encoded = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+
+        def size(text: str) -> int:
+            return len(text.encode("utf-8"))
+
+        while len(kept) > 1 and size(encoded) > max_bytes:
+            kept.pop(0)
+            encoded = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+        if size(encoded) > max_bytes:
+            last = dict(kept[-1])
+            content = last.get("content")
+            if isinstance(content, str):
+                overflow = size(encoded) - max_bytes
+                budget = max(64, len(content) - overflow - 64)
+                if budget < len(content):
+                    head = budget // 2
+                    tail = budget - head
+                    marker = "\n…[会话快照截断]…\n"
+                    last["content"] = content[:head] + marker + content[-tail:]
+                    last.pop("tool_calls", None)
+                    last.pop("function_call", None)
+                    kept = [last]
+                    encoded = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+            if size(encoded) > max_bytes:
+                role = str(last.get("role") or "assistant")
+                minimal: dict[str, Any] = {
+                    "role": role,
+                    "content": "[会话内容过长，快照已按保留策略省略]",
+                }
+                for key in ("model", "upstream_model", "tool_call_id"):
+                    if last.get(key):
+                        minimal[key] = last[key]
+                kept = [minimal]
+                encoded = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+        return kept, encoded
 
     def maintain(self, now_ms: int | None = None, batch_size: int | None = None) -> dict[str, int]:
         now = now_ms if now_ms is not None else utc_now_ms()

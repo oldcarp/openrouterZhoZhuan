@@ -575,3 +575,11 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 线上排查：2026-12-22 15:13:17 出现一次「上游请求无效」，DB 流量记录显示 `~recursive/flint-latest:free` 当日 67 attempts / 1 失败（非 429/403/超时，15:13:17 发生）；`recursive/flint-v1.1:free` 当日另有 2 次同类失败（00:11）。客户端请求上下文约 460KB（约 12-15 万 tokens，低于模型 262K 上下文上限），属于 OpenRouter/Provider 返回 HTTP 400 被旧逻辑统一当成客户端参数错误并直接终止。
 - 修复：`app/provider/openrouter.py` 解析上游 400 错误体（message/provider_name/raw detail，截断 280 字符）并写入错误消息；识别 OpenRouter 包装的 provider 错误（`Provider returned error` / metadata.provider_name/raw）为 `upstream_provider_error`，其余仍为 `invalid_request`；`app/relay.py` 非流式/流式遇到 `upstream_provider_error` 降健康分并自动切换下一候选，不再直接抛 400；真正的 `invalid_request/unauthorized` 仍直接返回并在日志记录模型与细节。
 - 测试：`tests/unit/test_provider.py` 补充 400 分类断言；`tests/integration/test_api_core.py` 新增 `test_provider_side_400_switches_instead_of_failing`；全量 `pytest -q` **103 passed**（PG + Java），ruff/compileall 通过。
+
+### 3.1.23 第二十三轮：会话快照压缩与隐式会话去重（2026-12-22 下午，未发布）
+
+- 背景：线上 SQLite 约 61MB，248 个会话占约 52MB；Codex 类客户端无 `session_id` 且每次请求重复发送完整历史（约 460KB / 457 条），旧逻辑每次新建会话并完整复制，呈 O(N²) 膨胀。
+- 改动：`app/sessions.py` 会话快照按保留策略压缩（不影响本次上游请求上下文）：无 `session_id` 的隐式/键派生会话保留最近 `RELAY_SESSION_IMPLICIT_MAX_MESSAGES`（默认 4）条且 ≤ `RELAY_SESSION_IMPLICIT_MAX_BYTES`（默认 16KB）；显式 `session_id` 会话保留最近 `RELAY_SESSION_MAX_MESSAGES`（默认 40）条且 ≤ `RELAY_SESSION_MAX_BYTES`（默认 256KB）；超大单条消息截断内容、必要时退化为最小占位；`message_count` 记录实际保留条数。
+- 额外：`app/relay.py` 在无显式 `session_id` 时识别 `conversation_id/conversationId/thread_id/threadId/prompt_cache_key`，按用户派生稳定 `s-<uuid5>` 会话 ID 复用同一行，并跨用户隔离；隐式/键派生会话均使用紧凑快照。
+- 配置：`.env.example` 新增 `RELAY_SESSION_MAX_BYTES`、`RELAY_SESSION_IMPLICIT_MAX_MESSAGES`、`RELAY_SESSION_IMPLICIT_MAX_BYTES`（默认 262144/4/16384）。
+- 测试：新增 `tests/integration/test_session_storage.py` 3 项（隐式快照压缩且上游历史完整、conversation hint 复用与跨用户隔离、显式会话保留上限）；全量 `pytest -q` **106 passed**（PG + Java），ruff/compileall 通过。按要求本次仅本地处理，未推送/未重新发布。

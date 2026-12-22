@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -553,12 +554,13 @@ class RelayService:
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ApiError.bad_request("messages 不能为空")
-        requested_session = payload.get("session_id") or payload.get("sessionId")
+        requested_session, compact = self._session_request(payload, identity)
         turn = self.sessions.prepare(
             requested_session,
             [message for message in messages if isinstance(message, dict)],
             identity.user_id,
             identity.api_key_id,
+            compact=compact,
         )
         outbound_messages = [self._clean_message(message) for message in turn.effective_messages]
         estimated = self.quota.estimate_tokens(outbound_messages)
@@ -592,6 +594,27 @@ class RelayService:
             experiment_id=experiment_id,
             experiment_variant=experiment_variant,
         )
+
+    @staticmethod
+    def _session_request(payload: dict[str, Any], identity: Identity) -> tuple[str | None, bool]:
+        raw = payload.get("session_id") or payload.get("sessionId")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip(), False
+        for field in (
+            "conversation_id",
+            "conversationId",
+            "thread_id",
+            "threadId",
+            "prompt_cache_key",
+        ):
+            value = payload.get(field)
+            if isinstance(value, str) and value.strip():
+                derived = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"relay-session:{identity.user_id}:{field}:{value.strip()}",
+                )
+                return f"s-{derived}", True
+        return None, True
 
     def _resolve_candidates(
         self,
