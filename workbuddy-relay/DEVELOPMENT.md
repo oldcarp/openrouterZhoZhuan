@@ -583,3 +583,9 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 额外：`app/relay.py` 在无显式 `session_id` 时识别 `conversation_id/conversationId/thread_id/threadId/prompt_cache_key`，按用户派生稳定 `s-<uuid5>` 会话 ID 复用同一行，并跨用户隔离；隐式/键派生会话均使用紧凑快照。
 - 配置：`.env.example` 新增 `RELAY_SESSION_MAX_BYTES`、`RELAY_SESSION_IMPLICIT_MAX_MESSAGES`、`RELAY_SESSION_IMPLICIT_MAX_BYTES`（默认 262144/4/16384）。
 - 测试：新增 `tests/integration/test_session_storage.py` 3 项（隐式快照压缩且上游历史完整、conversation hint 复用与跨用户隔离、显式会话保留上限）；全量 `pytest -q` **106 passed**（PG + Java），ruff/compileall 通过。按要求本次仅本地处理，未推送/未重新发布。
+
+### 3.1.24 第二十四轮：长上下文工具请求调度修复（2026-12-22 下午）
+
+- 背景：Codex 客户端历史约 120-170K tokens 的工具调用请求，在 flint 上游 400 被降健康后，调度 `context_fit` 对 1M 上下文模型（nemotron lightning/ultra）按富余倍数罚分 1.5，而 262K 模型仅罚 0.36，导致请求被持续路由到 1.7B 的 `liquid/lfm-3-1.7b:free`，产生空正文/重复失败工具调用循环。
+- 修复：`app/scheduling.py` 的 `context_fit` 在模型上下文足够（`available >= required`）时不再按富余倍数惩罚，返回 0；仅在不足时保留阶梯罚分。上下文富余的模型重新按健康/优先级/流量/配额自然排序，nemotron（priority=1）优先于 liquid（priority=9）。
+- 测试：新增 `tests/unit/test_scheduling.py`（context_fit 足够=0、不足>0.5、未知=1）；`test_wp3_policies_scheduling.py` 新增 2 项（1M+262K 工具长上下文选闪电；liquid 手动置可用仍不选弱模型）；全量 `pytest` **109 passed**（PG + Java），ruff/compileall 通过。

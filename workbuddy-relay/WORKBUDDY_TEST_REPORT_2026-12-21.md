@@ -662,3 +662,9 @@
 - 背景：排查线上 DB 达 ~61MB，248 个会话占 ~52MB；Codex 类客户端不带 `session_id`，每次携带完整历史（~460KB/457 条），每请求新建一行导致 O(N²) 存储增长。
 - 实现：`app/sessions.py` 增加会话快照压缩：隐式/派生会话最多 4 条、16KB；显式 `session_id` 会话最多 40 条、256KB；超长内容截断/最小占位，不改变本次发往上游的上下文。`app/relay.py` 支持 `conversation_id/thread_id/prompt_cache_key` 按用户派生稳定会话 ID 复用，且跨用户隔离。
 - 测试：`tests/integration/test_session_storage.py` 3 项；全量 `pytest` **106 passed**（PG + Java），ruff/compileall 通过；仅本地修改，未推送、未上线。
+
+## 32. 长上下文工具请求调度修复（2026-12-22 下午）
+
+- 现象：Codex 每轮携带 ~120-170K tokens 历史，在 flint Provider 400 降健康后，`context_fit` 规则重罚 1M 上下文模型，使请求持续命中 262K 的 `liquid/lfm-3-1.7b:free`（1.7B 弱模型），出现空正文 + 重复失败工具调用循环；已临时禁用 liquid 缓解。
+- 修复：`app/scheduling.py` context_fit 在 `available >= required` 时返回 0，不再按富余比例罚分；不足时保持原阶梯罚分。
+- 测试：`tests/unit/test_scheduling.py` 1 项 + `test_wp3_policies_scheduling.py` 2 项；全量 `pytest` **109 passed**（PG + Java），ruff/compileall 通过。

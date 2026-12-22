@@ -394,8 +394,9 @@ def rule_score(
             return 1.0
         if available < required:
             return _clamp(0.5 + 0.5 * (1.0 - available / required))
-        ratio = available / required
-        return _clamp(0.2 * max(0.0, ratio - 1.0))
+        # 上下文已足够时不再按富余倍数加罚：1M 模型对 120K 请求若被重罚，
+        # 会把长上下文/工具调用请求推向刚好够用的弱模型（如 262K 小模型）。
+        return 0.0
     if name == "model_cost":
         input_cost = model.get("input_cost")
         output_cost = model.get("output_cost")

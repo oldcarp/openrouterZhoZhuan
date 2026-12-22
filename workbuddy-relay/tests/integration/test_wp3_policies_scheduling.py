@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from app import scheduling
 from app.provider.openrouter import UpstreamError
-from tests.conftest import FakeProvider, auth_headers, register_user, upstream_response
+from tests.conftest import (
+    FakeProvider,
+    auth_headers,
+    refresh_model,
+    register_user,
+    upstream_response,
+)
 
 
 def _register(client, username: str) -> dict:
@@ -525,3 +531,65 @@ def test_runtime_scheduling_balances_usage_and_honors_priority(client_factory) -
     client.delete(f"/v1/admin/policies/API_KEY/{me['key_id']}", headers=headers)
     assert chat().status_code == 200
     assert provider.chat_calls[4][1]  # 新请求已发出
+
+
+def test_long_context_tool_request_prefers_priority_model_not_barely_fitting(
+    client_factory,
+) -> None:
+    provider = FakeProvider(
+        models=[
+            refresh_model("~recursive/flint-latest:free", context_length=262_144),
+            refresh_model("nvidia/nemotron-3.5-lightning:free", context_length=1_000_000),
+        ]
+    )
+    client, _, _ = client_factory(provider)
+    admin = auth_headers(register_user(client, "admin"))
+    assert client.post("/v1/models/refresh", headers=admin).status_code == 200
+    explained = client.get(
+        "/v1/admin/scheduling/explain",
+        headers=admin,
+        params={
+            "pool": "text",
+            "tokenEstimate": 120_000,
+            "tools": "true",
+            "maxOutputTokens": 16_000,
+        },
+    )
+    assert explained.status_code == 200, explained.text
+    data = explained.json()
+    assert data["selectedModel"] == "nvidia/nemotron-3.5-lightning:free"
+    for candidate in data["candidates"]:
+        fit = [r for r in candidate["rules"] if r["name"] == "context_fit"][0]
+        assert fit["rawScore"] == 0.0
+
+
+def test_long_tool_request_does_not_route_to_weak_high_priority_number_model(
+    client_factory,
+) -> None:
+    provider = FakeProvider(
+        models=[
+            refresh_model("liquid/lfm-3-1.7b:free", context_length=262_144),
+            refresh_model("nvidia/nemotron-3.5-lightning:free", context_length=1_000_000),
+        ]
+    )
+    client, _, _ = client_factory(provider)
+    admin = auth_headers(register_user(client, "admin"))
+    assert client.post("/v1/models/refresh", headers=admin).status_code == 200
+    services = client.app.state.services
+    # 未知厂商模型手动置为可用，模拟线上当日探测结果
+    services.models.update_health(
+        "liquid/lfm-3-1.7b:free", 100.0, mark_probed=True, available=True
+    )
+    explained = client.get(
+        "/v1/admin/scheduling/explain",
+        headers=admin,
+        params={
+            "pool": "text",
+            "tokenEstimate": 120_000,
+            "tools": "true",
+            "maxOutputTokens": 16_000,
+        },
+    )
+    assert explained.status_code == 200, explained.text
+    data = explained.json()
+    assert data["selectedModel"] == "nvidia/nemotron-3.5-lightning:free"
