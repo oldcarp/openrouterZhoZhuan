@@ -679,3 +679,11 @@
 
 - 核对线上首页：`/docs`、`/openapi.json`、`/actuator/health|info|prometheus`、`/v1/models`、`/api/tags`、`/v1/sessions` 状态与说明一致；鉴权与分享占位符正确。
 - 修正两处：①「所有接口需要 API Key」改为区分业务接口与公开入口，并补充注册端点；②补充平台 WAF 对含攻击特征请求体返回 403「WAF拦截页面」的说明。`test_home_page.py` 已更新，110 项全量基线不变。
+
+
+## 35. 模型池全空 503 排查与刷新/重试保护（2026-12-23 晚）
+
+- 线上现象：12-23 21:1x 用户请求 503；线上进程 PID 3186（20:58 重启），启动每日检查把模型目录刷新失败回退为 2 个默认 GLM（`z-ai/glm-5.3:free`、`~z-ai/glm-latest:free`），随后 2 个 GLM 各 3 次探测全部失败被置 `china_available=false`；`/v1/models` 返回空、explain `candidateCount=0`，进程启动后 15 次聊天请求全部失败（15 次 503）。21:20 手动刷新仍返回 2 个（再次瞬时失败），21:22 刷新成功恢复 14 个模型与 4 个可用（2 个 flint + 2 个 nemotron），服务恢复。
+- 根因：①`ModelService.refresh()` 拉取异常时清空原模型目录并回退默认 2 个 GLM；②`daily_model_check` 探测全部失败时直接应用全 false，无恢复机制，导致到次日 00:00 前所有请求 503；③进程启动时立即刷新，对瞬时网络/上游抖动敏感。
+- 修复：刷新失败或 0 免费模型时保留现有目录（仅空库回退默认）；`_insert_model` 保留 health_score=0；每日检查先收集探测结果再应用，启用模型全失败时保留上一轮可用名单并标记 `retryNeeded`；`_daily_model_check_loop` 增加模型池为空检测与重试（单次探测，默认间隔 1800 秒，由 `RELAY_DAILY_MODEL_CHECK_RETRY_SECONDS` 配置），恢复后回到 00:00 每日判定。
+- 测试：新增 `tests/integration/test_model_catalog_resilience.py` 3 项；全量 `pytest -q` **113 passed**（PG + Java），ruff/compileall 通过。

@@ -250,14 +250,54 @@ def _seconds_until_next_midnight(timezone_name: str) -> float:
     return max(1.0, (next_midnight - now).total_seconds())
 
 
+def _model_pool_empty(services: Services) -> bool:
+    """启用模型仍存在，但没有任何当日可用模型。"""
+    enabled = services.models.list_enabled(include_unavailable=True)
+    return bool(enabled) and not any(model["china_available"] for model in enabled)
+
+
 async def _daily_model_check_loop(services: Services) -> None:
-    """启动先跑一次确保新进程有当日名单；此后每天本地 00:00 刷新并重新判定。"""
-    while True:
+    """启动先跑一次；此后每天本地 00:00 完整判定；池内无可用模型时按重试间隔单次探测恢复。"""
+    settings = services.settings
+    tz = ZoneInfo(settings.business_timezone)
+    retry_interval = max(60, int(settings.relay_daily_model_check_retry_seconds))
+    loop = asyncio.get_running_loop()
+    next_daily = datetime.now(tz)
+    retry_mode = False
+    next_retry = 0.0
+
+    async def run_check(retry: bool) -> None:
+        nonlocal next_daily, retry_mode, next_retry
         try:
-            await services.maintenance.daily_model_check(services.provider)
+            result = await services.maintenance.daily_model_check(
+                services.provider, retry=retry
+            )
         except Exception:
             logger.exception("daily model check failed")
-        await asyncio.sleep(_seconds_until_next_midnight(services.settings.business_timezone))
+            result = {"retryNeeded": True}
+        if not retry:
+            now = datetime.now(tz)
+            next_daily = datetime.combine(now.date() + timedelta(days=1), time.min, tzinfo=tz)
+        retry_mode = bool(result.get("retryNeeded")) or _model_pool_empty(services)
+        if retry_mode:
+            next_retry = loop.time() + retry_interval
+
+    await run_check(False)
+    while True:
+        now_wall = datetime.now(tz)
+        if now_wall >= next_daily:
+            await run_check(False)
+            continue
+        if retry_mode and loop.time() >= next_retry:
+            await run_check(True)
+            continue
+        if not retry_mode and _model_pool_empty(services):
+            await run_check(True)
+            continue
+        remaining = max(0.05, (next_daily - now_wall).total_seconds())
+        if retry_mode:
+            remaining = min(remaining, max(0.05, next_retry - loop.time()))
+        await asyncio.sleep(min(60.0, remaining))
 
 
 async def _session_maintenance_loop(services: Services) -> None:

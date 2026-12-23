@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     relay_daily_model_check_enabled: bool = True
     relay_daily_model_check_attempts: int = Field(default=3, ge=1, le=10)
     relay_daily_model_check_interval_seconds: int = Field(default=10, ge=0, le=3600)
+    # 模型池全空/当日判定全部失败后的恢复重试间隔（秒），重试时每模型仅探测 1 次
+    relay_daily_model_check_retry_seconds: int = Field(default=1800, ge=60, le=86_400)
 
     # WP-1 应用内告警评估器（对应旧 relay.alert.*）
     relay_alert_enabled: bool = True

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -7,7 +8,8 @@ from sqlalchemy import delete, func, select
 from ..config import Settings
 from ..db import MODELS, Database, utc_now_ms
 from ..errors import ApiError
-from ..provider.openrouter import UpstreamError
+
+logger = logging.getLogger(__name__)
 
 # 初始引导提示：仅用于首次导入模型时的默认可用性（True），实际可用性由健康探测动态维护。
 # 当前可用 = 最近一次探测成功；探测失败/运行时上游故障会标记不可用，后续探测成功会再次启用。
@@ -174,19 +176,31 @@ class ModelService:
         return self._row_to_model(row) if row else None
 
     async def refresh(self, provider) -> list[dict[str, Any]]:
+        raw_models: list[dict[str, Any]] = []
+        fetch_failed = False
         try:
             raw_models = await provider.fetch_models()
-        except UpstreamError:
-            raw_models = []
+        except Exception:
+            fetch_failed = True
+            logger.warning("model refresh failed; keeping existing catalog", exc_info=True)
         parsed = [
             parse_openrouter_model(item)
             for item in raw_models
             if ":free" in str(item.get("id") or "")
         ]
-        if not parsed:
+        existing_models = self.list_all()
+        if fetch_failed or not parsed:
+            # 上游目录拉取失败或无免费模型时保留既有目录，避免瞬时故障把模型池清成默认 2 个 GLM。
+            if existing_models:
+                logger.warning(
+                    "model refresh %s; keeping %s existing models",
+                    "failed" if fetch_failed else "returned no free models",
+                    len(existing_models),
+                )
+                return existing_models
             parsed = [{**model, "updated_at": utc_now_ms()} for model in DEFAULT_MODELS]
 
-        existing = {model["id"]: model for model in self.list_all()}
+        existing = {model["id"]: model for model in existing_models}
         deduped: dict[str, dict[str, Any]] = {}
         for model in parsed:
             previous = existing.get(model["id"])
@@ -313,7 +327,9 @@ class ModelService:
                 enabled=bool(model.get("enabled", True)),
                 priority=str(model.get("priority") or "9"),
                 tier=model.get("tier"),
-                health_score=float(model.get("health_score") or 100.0),
+                health_score=(
+                    float(model["health_score"]) if model.get("health_score") is not None else 100.0
+                ),
                 china_available=bool(model.get("china_available")),
                 updated_at=int(model.get("updated_at") or utc_now_ms()),
                 rate_limited_until=model.get("rate_limited_until"),

@@ -4,7 +4,7 @@
 > - 新版本入口：`workbuddy-relay/`（启动：`python -m app`；线上：`https://openrouter-relay-54907.app.workbuddy.host/`，分享码见本机 `relay-infra/monitor/share.txt`）
 > - 文档：`workbuddy-relay/README.md`、`workbuddy-relay/DEVELOPMENT.md`、`workbuddy-relay/WORKBUDDY_TEST_REPORT_2026-12-21.md`（§22–§25 为最终收尾记录）、`workbuddy-relay/docs/CUTOVER_ROLLBACK_RUNBOOK.md`
 > - 运维脚本：`workbuddy-relay/scripts/legacy_export.py` / `legacy_etl.py`（旧数据导出导入）、`smoke_test.py`（真实冒烟）、`cutover_drill.py`（切换/回滚演练，支持 `--java-jar` 真实旧 Java 服务）、`verify_s3_archive.py`（真实 S3/S3 兼容归档验证）、`configure_client_model.py`（多设备一键写入客户端自定义模型 URL，自动带 `key`+`sharecode` 并备份）
-> - 测试基线：`pytest -q` 110 passed（需本机 PG 与旧 Java 演练环境变量；仅 PG 109 passed + 1 skipped；无 PG/无 Java 105 passed + 5 skipped）
+> - 测试基线：`pytest -q` 113 passed（需本机 PG 与旧 Java 演练环境变量；仅 PG 112 passed + 1 skipped；无 PG/无 Java 108 passed + 5 skipped）
 > - 分享/接入：分享时必须发送带 `sharecode` 的完整链接；首页 `/` 已给出注册取 Key、带 `sharecode` 的 curl 示例、WorkBuddy 自定义模型 URL（`/v1?key=<Key>&sharecode=<分享码>`）及配置脚本说明；每日免费模型由每日 00:00 调度（每模型间隔 3 次探测、多数判定）动态维护，不再静态白名单。
 > - 本机辅助：`D:/WeiXiaoChengXv/relay-infra/`（PG 16.10、JDK 17/Maven、rclone、备份、监控脚本）；线上 SQLite 每天 00:00 由 WorkBuddy 定时任务拉备份到 `relay-infra/backups/`（Windows 计划任务 `WorkBuddyRelayDailyBackup` 00:05 双保险，`--skip-if-today`）。
 > - 下方内容为旧 Spring Boot 版本说明，保留作为历史参考；旧 Java 目录按重写计划在最终观察期后归档。

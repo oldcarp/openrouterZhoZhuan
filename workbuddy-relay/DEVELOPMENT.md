@@ -601,3 +601,12 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 核对线上首页：端点、鉴权、注册示例、分享/客户端接入说明均可用；发现「所有接口都需要 API Key」表述不准确（首页、`/docs`、`/openapi.json`、健康/指标、注册接口为公开入口），且未说明平台 WAF 可能拦截含攻击特征请求体。
 - 修正：`app/api/home.py` 明确业务接口与公开入口边界；端点表补充 `POST /v1/auth/register`；补充 WAF 拦截 403 说明（应用不可关闭，需清理上下文或换非平台域名）；强调 `?key=` 优先级高于被网关改写的头。
 - 测试 `test_home_page.py` 更新并通过；全量测试基线保持 110 项；本地待发布。
+
+
+### 3.1.27 第二十七轮：刷新失败保护与模型池全空自动恢复（2026-12-23 晚）
+
+- 现象：12-23 20:58 线上进程重启后初始化每日检查时，`provider.fetch_models()` 瞬时失败（`UpstreamError`）；旧 `refresh()` 捕获后回退为 `DEFAULT_MODELS`（2 个 GLM）并清空原 14 个免费模型目录，随后 2 个 GLM 各 3 次探测全部失败 → `china_available` 全为 false，`/v1/models` 返回空，期间 15 次请求全部 503（`relay_chat_requests_total{result="false"}=15`）；手动调用刷新时 21:20 仍瞬时失败返回 2 个，21:22 成功恢复 14 个（4 个可用），证实上游目录接口/网络瞬时抖动而非 Key 或配置错误。
+- 修复 1：`app/models/service.py` `refresh()` 拉取失败（捕获任意异常）或无免费模型时，若库中已有模型则保留现有目录直接返回，不再删除重建/回退默认；只有空库才使用 `DEFAULT_MODELS`；`_insert_model` 保留 `health_score=0.0`（此前用 `or 100.0` 会把不可用模型重置为 100）。
+- 修复 2：`app/maintenance.py` `daily_model_check(provider, retry=False)` 先收集全部探测结果再统一写库；当启用模型非空但本轮全部探测失败时，保留上一轮 `china_available/health_score` 并返回 `retryNeeded=True`；`retry=True` 时每模型只探 1 次（省免费额度）。
+- 修复 3：`app/main.py` `_daily_model_check_loop` 启动先完整判定一次、此后本地 00:00；若 `retryNeeded` 或检测到模型池为空（含运行时失败清空），按新配置 `RELAY_DAILY_MODEL_CHECK_RETRY_SECONDS`（默认 1800 秒，单探 14 个模型一轮 + 刷新 1 次 ≈ 15 次请求；极端全天全空也控制在日免费额度内）重试，恢复任一可用模型即回到每日判定节奏。
+- 测试：新增 `tests/integration/test_model_catalog_resilience.py` 3 项（刷新失败保留目录与动态可用性且 health=0 不丢、全探测失败保留上一轮名单并进入单探重试、空库刷新失败才回退默认）；全量 `pytest -q` **113 passed**（PG + Java），ruff/compileall 通过。
