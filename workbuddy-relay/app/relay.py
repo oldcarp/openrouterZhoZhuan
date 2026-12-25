@@ -18,6 +18,7 @@ from .db import MODEL_SWITCHES, Database, utc_now_ms
 from .errors import ApiError
 from .metrics import RelayMetrics
 from .models.service import ModelService
+from .output_guard import TAIL_CHARS, is_degenerate_repetition
 from .provider.openrouter import OpenRouterClient, UpstreamError, UpstreamStream
 from .quota import QuotaService
 from .sessions import SessionService, SessionTurn
@@ -217,6 +218,12 @@ class RelayService:
                         response = await self._chat_via_gate(
                             model["id"], prepared.outbound_payload
                         )
+                        if is_degenerate_repetition(self._extract_response_text(response)):
+                            logger.warning(
+                                "degenerate model output detected model=%s; switching",
+                                model["id"],
+                            )
+                            raise UpstreamError(502, "degenerate_output", "上游模型输出重复退化")
                         latency_ms = self._elapsed_ms(started)
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
@@ -424,6 +431,10 @@ class RelayService:
         completed = False
         quota_announced = False
         usage_recorded = False
+        guard_tail = ""
+        guarded_chars = 0
+        guard_checked = 0
+        degenerate = False
 
         def x_relay() -> dict[str, Any]:
             value: dict[str, Any] = {
@@ -456,6 +467,16 @@ class RelayService:
                     if isinstance(node.get("model"), str) and node["model"]:
                         upstream_model = node["model"]
                     self._capture_stream_content(node, content_parts)
+                    delta_parts = self._stream_delta_parts(node)
+                    if delta_parts:
+                        delta_text = "".join(delta_parts)
+                        guarded_chars += len(delta_text)
+                        guard_tail = (guard_tail + delta_text)[-TAIL_CHARS:]
+                        if guarded_chars - guard_checked >= 200:
+                            guard_checked = guarded_chars
+                            if is_degenerate_repetition(guard_tail):
+                                degenerate = True
+                                break
                     usage = node.get("usage")
                     if isinstance(usage, dict):
                         total_tokens = self._usage_total_tokens(
@@ -477,6 +498,30 @@ class RelayService:
                 else:
                     yield f"data: {pending}\n\n"
                 pending = await self._read_data_line(result.line_iter)
+
+            if degenerate:
+                self.models.update_health(result.model["id"], 0.0)
+                logger.warning(
+                    "degenerate model output detected model=%s chars=%s; stream aborted",
+                    result.model["id"],
+                    guarded_chars,
+                )
+                self.metrics.chat_requests.labels(result="false").inc()
+                self._op("chat_requests")
+                self._op("chat_failures")
+                error_payload = {
+                    "error": {
+                        "message": "上游模型输出重复退化，已中止生成，请重试",
+                        "type": "upstream_error",
+                        "code": "degenerate_output",
+                    }
+                }
+                yield (
+                    "data: "
+                    + json.dumps(error_payload, ensure_ascii=False, separators=(",", ":"))
+                    + "\n\n"
+                )
+                return
 
             content = "".join(content_parts)
             if total_tokens is None:
@@ -822,17 +867,50 @@ class RelayService:
                 return line[5:].strip()
 
     @staticmethod
-    def _capture_stream_content(node: dict[str, Any], target: list[str]) -> None:
+    def _stream_delta_parts(node: dict[str, Any]) -> list[str]:
         choices = node.get("choices")
         if not isinstance(choices, list) or not choices:
-            return
+            return []
         delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
         if not isinstance(delta, dict):
-            return
+            return []
+        parts: list[str] = []
         for field in ("content", "reasoning_content", "reasoning"):
             value = delta.get(field)
-            if isinstance(value, str) and value and sum(len(item) for item in target) < 200_000:
-                target.append(value)
+            if isinstance(value, str) and value:
+                parts.append(value)
+        return parts
+
+    @classmethod
+    def _capture_stream_content(cls, node: dict[str, Any], target: list[str]) -> None:
+        if sum(len(item) for item in target) >= 200_000:
+            return
+        for part in cls._stream_delta_parts(node):
+            if sum(len(item) for item in target) < 200_000:
+                target.append(part)
+
+    @staticmethod
+    def _extract_response_text(response: dict[str, Any]) -> str:
+        """提取响应中可能包含模型思考/正文的全部文本，用于退化重复检测。"""
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return ""
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if not isinstance(message, dict):
+            return ""
+        parts: list[str] = []
+        for field in ("content", "reasoning_content", "reasoning"):
+            value = message.get(field)
+            if isinstance(value, str):
+                if value:
+                    parts.append(value)
+            elif isinstance(value, list):
+                for part in value:
+                    if isinstance(part, dict):
+                        text = part.get("text")
+                        if isinstance(text, str) and text:
+                            parts.append(text)
+        return "".join(parts)
 
     @staticmethod
     def _extract_content(response: dict[str, Any]) -> str:

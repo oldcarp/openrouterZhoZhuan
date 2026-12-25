@@ -687,3 +687,10 @@
 - 根因：①`ModelService.refresh()` 拉取异常时清空原模型目录并回退默认 2 个 GLM；②`daily_model_check` 探测全部失败时直接应用全 false，无恢复机制，导致到次日 00:00 前所有请求 503；③进程启动时立即刷新，对瞬时网络/上游抖动敏感。
 - 修复：刷新失败或 0 免费模型时保留现有目录（仅空库回退默认）；`_insert_model` 保留 health_score=0；每日检查先收集探测结果再应用，启用模型全失败时保留上一轮可用名单并标记 `retryNeeded`；`_daily_model_check_loop` 增加模型池为空检测与重试（单次探测，默认间隔 1800 秒，由 `RELAY_DAILY_MODEL_CHECK_RETRY_SECONDS` 配置），恢复后回到 00:00 每日判定。
 - 测试：新增 `tests/integration/test_model_catalog_resilience.py` 3 项；全量 `pytest -q` **113 passed**（PG + Java），ruff/compileall 通过。
+
+
+## 36. 模型输出退化重复检测与中止（2026-12-25 下午）
+
+- 现象：用户看到会话中出现 `I need to stop this loop. Final: output the block. 5 calls. 5. Write now. 5. 5. 5.…`；线上定位为 12-24 03:24:16 `recursive/flint-v1.1:free`（Codex，输入约 98K tokens）创建 L26 关卡约束推理尾部陷入 `5. 5. 5.…` 重复；该小时 flint-v1.1 5 次请求全成功但 completion 合计 33,878 tokens（同小时 flint-latest 5 次仅 3,933），非中转故障。
+- 修复：新增 `app/output_guard.py` 周期重复检测（周期 1~256、分级长度阈值）；非流式命中抛 `degenerate_output` 并自动切换下一候选（健康分 0、切换审计），全部退化 503；流式每 200 字符检测，命中即中止、SSE 输出 `degenerate_output` 错误并结束（不发 [DONE]、不写会话、不扣额、健康分 0）。
+- 测试：新增 2 项单元 + 3 项集成测试；全量 `pytest -q` **118 passed**（PG + Java），ruff/compileall 通过；文档同步（README/DEVELOPMENT §3.1.28/本报告 §36/上线与卡控文档）。

@@ -610,3 +610,14 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
 - 修复 2：`app/maintenance.py` `daily_model_check(provider, retry=False)` 先收集全部探测结果再统一写库；当启用模型非空但本轮全部探测失败时，保留上一轮 `china_available/health_score` 并返回 `retryNeeded=True`；`retry=True` 时每模型只探 1 次（省免费额度）。
 - 修复 3：`app/main.py` `_daily_model_check_loop` 启动先完整判定一次、此后本地 00:00；若 `retryNeeded` 或检测到模型池为空（含运行时失败清空），按新配置 `RELAY_DAILY_MODEL_CHECK_RETRY_SECONDS`（默认 1800 秒，单探 14 个模型一轮 + 刷新 1 次 ≈ 15 次请求；极端全天全空也控制在日免费额度内）重试，恢复任一可用模型即回到每日判定节奏。
 - 测试：新增 `tests/integration/test_model_catalog_resilience.py` 3 项（刷新失败保留目录与动态可用性且 health=0 不丢、全探测失败保留上一轮名单并进入单探重试、空库刷新失败才回退默认）；全量 `pytest -q` **113 passed**（PG + Java），ruff/compileall 通过。
+
+
+### 3.1.28 第二十八轮：模型输出退化重复检测与中止（2026-12-25 下午）
+
+- 背景：12-24 03:24:16 `recursive/flint-v1.1:free`（Codex 请求，约 98K 输入 tokens）在生成 L26 关卡约束推理时尾部进入 `5. 5. 5.…` 无限重复；该小时 5 次请求全部成功但 completion 合计 33,878 tokens（同小时 `~recursive/flint-latest` 仅 3,933），属模型自身生成退化，中转原样转发导致客户端收到整段退化文本并消耗约 3 万 token。
+- 新增 `app/output_guard.py`：`is_degenerate_repetition(text)` 检测尾部 4096 字符内是否存在周期 1~256 的精确周期重复；阈值按周期分级（≤4 需 600 字符、≤16 需 900、≤64 需 1500、其余 2400），避免对正常短重复/代码误判。
+- 接入 `app/relay.py`：
+  - 非流式：`_extract_response_text()` 合并 `content/reasoning_content/reasoning`；命中即抛 `UpstreamError(502, "degenerate_output", "上游模型输出重复退化")`，走既有失败切换流程（健康分 0、自动切下一候选、切换审计 `errorType=degenerate_output`）；全部候选退化返回 503。
+  - 流式：`stream_events` 逐分片累积尾部（含推理字段），每增长 200 字符检测一次；命中即停止转发后续分片，降模型健康分 0、记 `chat_requests{result=false}`，输出 SSE `{"error":{"code":"degenerate_output",...}}` 并结束（不发 `[DONE]`、不写会话、不扣额）。
+  - `_stream_delta_parts` 抽取 delta 文本供转发与非流式检测共用；`_capture_stream_content` 语义保持不变（上限 20 万字符）。
+- 测试：新增 `tests/unit/test_output_guard.py` 2 项（token/短语循环识别、正常/短重复不误判）与 `tests/integration/test_output_guard_relay.py` 3 项（非流式退化自动切换、全部退化 503、流式约 600 字符处中止并降健康分）；全量 `pytest -q` **118 passed**（PG + Java），ruff/compileall 通过。
