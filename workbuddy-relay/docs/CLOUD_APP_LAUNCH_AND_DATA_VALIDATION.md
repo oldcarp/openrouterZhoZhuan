@@ -8,7 +8,7 @@
 
 | 判定项 | 通过标准 | 不通过处理 |
 |---|---|---|
-| 代码与测试 | `ruff check`、`compileall` 通过；全量 `pytest -q` 通过（当前基线 **118 passed**，PG + Java 环境） | 阻断发布 |
+| 代码与测试 | `ruff check`、`compileall` 通过；全量 `pytest -q` 通过（当前基线 **121 passed**，PG + Java 环境） | 阻断发布 |
 | 数据迁移 | 数据库 `schema_migrations` 为最新（当前 `0007_wp5_calibration`），无待执行迁移冲突 | 先迁移并备份 |
 | 备份可用 | 已从线上下载一份完整 SQLite 备份到沙箱外，`integrity_check=ok` | 先备份再发布 |
 | 回滚路径 | 上一版本代码/发布入口明确；数据变更向后兼容；有回滚演练记录 | 补演练后再发布 |
@@ -223,7 +223,10 @@
 
 - 非流响应解析 `choices/content/tool_calls/usage`；缺失 usage 时用估算 token 记账；`model` 覆写为实际选中模型，并附 `x_relay`（`session_id/model_used/switched/quota_used/quota_limit` 等）；
 - 仅成功完成请求写会话快照与扣额；失败尝试只记流量、健康分与切换审计（`model_switches`：from/to、reason、status、upstream_status、error_type、error_message、retry_count）。
-- 输出退化保护（2026-12-25）：检测文本尾部（含 `content/reasoning_content/reasoning`）是否为明显的周期重复（如 `5. 5. 5.…`）。非流式命中时抛 `degenerate_output` 并自动切换下一候选；流式每累计约 200 字符检查，命中即停发后续分片、输出 `{"error":{"code":"degenerate_output"}}` 事件结束、不写会话/不扣额并降模型健康分 0。
+- 输出退化保护（2026-12-25 初版，2026-12-28 增强）：检测文本尾部（含 `content/reasoning_content/reasoning`）的严格周期重复（如 `5. 5. 5.…`）以及变体复读（同一句/短语在尾部反复出现：单句 ≥6 次，或 ≥4 次且重复字符占比 ≥15%，或长文本 ≥2 个重复句且占比 ≥10%）。非流式命中时抛 `degenerate_output` 并自动切换下一候选；流式每累计约 200 字符检查，命中即停发后续分片、输出 `{"error":{"code":"degenerate_output"}}` 事件结束、不写会话/不扣额并降模型健康分 0。
+- 流式总时长上限（2026-12-28）：`RELAY_STREAM_TIMEOUT_MS`（默认 300000ms，0 为不限）真正生效，每次读取下一分片用剩余时间做 `wait_for`；超时输出 SSE `stream_timeout` 错误事件并结束、不写会话/不扣额、健康分 0。
+- 视觉空回复保护（2026-12-28）：`modality=vision` 且无正文、无 tool_calls 的响应视为 `empty_response`（非流式自动切换下一视觉候选；流式在流尾判定并用 SSE `empty_response` 中止，健康分 0）。
+- 失败请求留痕（2026-12-28）：聊天/流式每次上游失败、请求级 ApiError、流式退化/超时/空回复/取消/异常都会追加写入 `data_dir/chat_failures.jsonl`（time/stage/errorCode/message/modelId/upstreamStatus/modality/sessionId；超过 2MB 仅保留最近 500 条）；管理员可用 `GET /v1/admin/failures?limit=50` 查询最近失败原因。
 
 ### 3.8 模型目录与每日判定卡控（防池空）
 
@@ -297,6 +300,7 @@
 | 429「请求频率超过限制」（全局/IP/Key） | 触发 RPM 限流 | 按 `Retry-After` 退避；调整 Key 的 `rateLimitRpm` 或全局参数 |
 | 429「上游限流」 | 上游免费模型 20 RPM/429 | 自动冷却并切换；若全候选限流稍后重试；观察 `upstream_429` 告警 |
 | 503「暂无符合请求能力的可用免费模型」 | 候选为空（能力不匹配/无可用模型/冷却） | 查 `/v1/admin/models` `chinaAvailable/enabled/tools/reasoning`；检查 `tools/reasoning` 请求条件；等待每日/重试恢复或手动 `POST /v1/models/refresh` |
+| 接口报错原因不明 / 模型反复复读 / 响应超时 | 需要定位具体错误码或退化/超时/空回复记录 | 查 `GET /v1/admin/failures?limit=50`：`degenerate_output`（复读中止）、`stream_timeout`（超过 `RELAY_STREAM_TIMEOUT_MS`）、`empty_response`（视觉空回复）、`chat_attempt`（上游错误码与状态）；对应模型健康分已置 0 |
 | 503「全部候选免费模型均不可用」 | 候选尝试全部失败 | 查 `model_switches`、`/actuator/prometheus` 失败计数、上游错误；通常为上游临时故障，自动冷却切换 |
 | 503「上游并发队列已满」 | 并发槽位（4）满，等待 200ms 超时 | 降低并发/错峰；观察 `relay_upstream_queue_rejected_total` |
 | 400 `invalid_request`「上游请求无效」 | 请求参数/上下文超长/协议不兼容 | 看 message 中上游详情（截断 280 字符）；缩短上下文或调整参数 |

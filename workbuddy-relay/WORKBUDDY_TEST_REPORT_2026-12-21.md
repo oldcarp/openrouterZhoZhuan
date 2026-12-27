@@ -694,3 +694,10 @@
 - 现象：用户看到会话中出现 `I need to stop this loop. Final: output the block. 5 calls. 5. Write now. 5. 5. 5.…`；线上定位为 12-24 03:24:16 `recursive/flint-v1.1:free`（Codex，输入约 98K tokens）创建 L26 关卡约束推理尾部陷入 `5. 5. 5.…` 重复；该小时 flint-v1.1 5 次请求全成功但 completion 合计 33,878 tokens（同小时 flint-latest 5 次仅 3,933），非中转故障。
 - 修复：新增 `app/output_guard.py` 周期重复检测（周期 1~256、分级长度阈值）；非流式命中抛 `degenerate_output` 并自动切换下一候选（健康分 0、切换审计），全部退化 503；流式每 200 字符检测，命中即中止、SSE 输出 `degenerate_output` 错误并结束（不发 [DONE]、不写会话、不扣额、健康分 0）。
 - 测试：新增 2 项单元 + 3 项集成测试；全量 `pytest -q` **118 passed**（PG + Java），ruff/compileall 通过；文档同步（README/DEVELOPMENT §3.1.28/本报告 §36/上线与卡控文档）。
+
+
+## 37. 12-27 使用问题复盘与防护增强（2026-12-28 凌晨）
+
+- 12-27 记录：117 entry / 116 chat、111 成功 5 失败；8 个会话出现 flint 兄弟模型复读（“好的。我输出…我结束。”等变体）；最大延迟 19 分钟（`RELAY_STREAM_TIMEOUT_MS` 未生效）；14:32–14:36 文本请求 4 模型快速失败、super-vl 视觉失败、nano-omni 视觉 3 次空正文（最长 182s/累计 546s）。原 exact-period guard 只捕获 11:07:14 一次。
+- 增强：`output_guard` 增加变体复读（句子重复频率与占比）；`stream_events` 落地流式总超时 `RELAY_STREAM_TIMEOUT_MS`（默认 300s）；非流式/流式视觉空正文判定 `empty_response`；所有失败（上游/请求/流式退化/超时/空回复/取消/异常）写入 `data_dir/chat_failures.jsonl` 并开放 `GET /v1/admin/failures`（ADMIN）。
+- 测试：`tests/unit/test_output_guard.py` +1、`tests/integration/test_output_guard_relay.py` +2；无 PG 环境 `115 passed + 6 skipped`；PG 环境 5 项测试因本机应用控制策略拦截 psycopg DLL 未执行（环境原因），Java 演练项同。ruff/compileall 通过。

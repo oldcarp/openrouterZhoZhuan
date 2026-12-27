@@ -16,6 +16,7 @@ from .config import Settings
 from .coordination import GateLease, UpstreamRequestGate
 from .db import MODEL_SWITCHES, Database, utc_now_ms
 from .errors import ApiError
+from .failure_log import record_chat_failure
 from .metrics import RelayMetrics
 from .models.service import ModelService
 from .output_guard import TAIL_CHARS, is_degenerate_repetition
@@ -88,6 +89,27 @@ class RelayService:
     def _op(self, metric: str) -> None:
         if self.operations is not None:
             self.operations.increment(metric)
+
+    def _record_failure(
+        self,
+        stage: str,
+        code: str,
+        message: str,
+        *,
+        model: dict[str, Any] | None = None,
+        prepared: PreparedRequest | None = None,
+        upstream_status: int | None = None,
+    ) -> None:
+        record_chat_failure(
+            self.settings.data_dir,
+            stage=stage,
+            error_code=code,
+            message=message,
+            model_id=model.get("id") if model else None,
+            upstream_status=upstream_status,
+            modality=prepared.modality if prepared else None,
+            session_id=prepared.turn.session_id if prepared else None,
+        )
 
     def _note_cooldown(self) -> None:
         self.metrics.model_rate_limit_cooldown.inc()
@@ -224,6 +246,13 @@ class RelayService:
                                 model["id"],
                             )
                             raise UpstreamError(502, "degenerate_output", "上游模型输出重复退化")
+                        if (
+                            prepared.modality == "vision"
+                            and not self._extract_content(response).strip()
+                            and not self._response_has_tool_calls(response)
+                        ):
+                            logger.warning("empty vision response model=%s; switching", model["id"])
+                            raise UpstreamError(502, "empty_response", "上游模型未返回有效内容")
                         latency_ms = self._elapsed_ms(started)
                         self.metrics.upstream_attempts.labels(
                             model=model["id"], result="true"
@@ -256,6 +285,14 @@ class RelayService:
                         return result
                     except UpstreamError as exc:
                         latency_ms = self._elapsed_ms(started)
+                        self._record_failure(
+                            "chat_attempt",
+                            exc.code,
+                            exc.message,
+                            model=model,
+                            prepared=prepared,
+                            upstream_status=exc.status_code,
+                        )
                         self._record_traffic(
                             model, prepared, False, latency_ms,
                             error_code=exc.code, upstream_status=exc.status_code,
@@ -305,7 +342,8 @@ class RelayService:
                         last_error = exc
                         break
             raise ApiError.unavailable("全部候选免费模型均不可用")
-        except ApiError:
+        except ApiError as exc:
+            self._record_failure("chat_request", exc.code, exc.message)
             self.metrics.chat_requests.labels(result="false").inc()
             self._op("chat_requests")
             self._op("chat_failures")
@@ -355,6 +393,14 @@ class RelayService:
                         )
                     except UpstreamError as exc:
                         failure_latency = self._elapsed_ms(started)
+                        self._record_failure(
+                            "stream_start",
+                            exc.code,
+                            exc.message,
+                            model=model,
+                            prepared=prepared,
+                            upstream_status=exc.status_code,
+                        )
                         if stream is not None:
                             await stream.aclose()
                         if gate_lease is not None:
@@ -414,7 +460,8 @@ class RelayService:
                             await gate_lease.aclose()
                         raise
             raise ApiError.unavailable("全部候选免费模型均不可用")
-        except ApiError:
+        except ApiError as exc:
+            self._record_failure("chat_request", exc.code, exc.message)
             self.metrics.chat_requests.labels(result="false").inc()
             self._op("chat_requests")
             self._op("chat_failures")
@@ -435,6 +482,11 @@ class RelayService:
         guarded_chars = 0
         guard_checked = 0
         degenerate = False
+        saw_tool_call = False
+        abort_code: str | None = None
+        abort_message = ""
+        timeout_ms = max(0, int(self.settings.relay_stream_timeout_ms))
+        deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms > 0 else None
 
         def x_relay() -> dict[str, Any]:
             value: dict[str, Any] = {
@@ -451,69 +503,106 @@ class RelayService:
                 value["quota_limit"] = quota_limit
             return value
 
+        async def next_line() -> str | None:
+            if deadline is None:
+                return await self._read_data_line(result.line_iter)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            return await asyncio.wait_for(
+                self._read_data_line(result.line_iter), timeout=remaining
+            )
+
         try:
             pending = result.first_data
-            while pending is not None:
-                if pending == "[DONE]":
-                    pending = await self._read_data_line(result.line_iter)
-                    continue
-                try:
-                    node = json.loads(pending)
-                except json.JSONDecodeError:
-                    yield f"data: {pending}\n\n"
-                    pending = await self._read_data_line(result.line_iter)
-                    continue
-                if isinstance(node, dict):
-                    if isinstance(node.get("model"), str) and node["model"]:
-                        upstream_model = node["model"]
-                    self._capture_stream_content(node, content_parts)
-                    delta_parts = self._stream_delta_parts(node)
-                    if delta_parts:
-                        delta_text = "".join(delta_parts)
-                        guarded_chars += len(delta_text)
-                        guard_tail = (guard_tail + delta_text)[-TAIL_CHARS:]
-                        if guarded_chars - guard_checked >= 200:
-                            guard_checked = guarded_chars
-                            if is_degenerate_repetition(guard_tail):
-                                degenerate = True
-                                break
-                    usage = node.get("usage")
-                    if isinstance(usage, dict):
-                        total_tokens = self._usage_total_tokens(
-                            usage, prepared, "".join(content_parts)
+            try:
+                while pending is not None:
+                    if pending == "[DONE]":
+                        pending = await next_line()
+                        continue
+                    try:
+                        node = json.loads(pending)
+                    except json.JSONDecodeError:
+                        yield f"data: {pending}\n\n"
+                        pending = await next_line()
+                        continue
+                    if isinstance(node, dict):
+                        if isinstance(node.get("model"), str) and node["model"]:
+                            upstream_model = node["model"]
+                        if self._stream_delta_has_tool_call(node):
+                            saw_tool_call = True
+                        self._capture_stream_content(node, content_parts)
+                        delta_parts = self._stream_delta_parts(node)
+                        if delta_parts:
+                            delta_text = "".join(delta_parts)
+                            guarded_chars += len(delta_text)
+                            guard_tail = (guard_tail + delta_text)[-TAIL_CHARS:]
+                            if guarded_chars - guard_checked >= 200:
+                                guard_checked = guarded_chars
+                                if is_degenerate_repetition(guard_tail):
+                                    degenerate = True
+                                    break
+                        usage = node.get("usage")
+                        if isinstance(usage, dict):
+                            total_tokens = self._usage_total_tokens(
+                                usage, prepared, "".join(content_parts)
+                            )
+                            if not usage_recorded:
+                                usage_recorded = True
+                                self._record_traffic_usage(
+                                    result.model, prepared, usage, total_tokens
+                                )
+                            quota_used, quota_limit = self.quota.record(
+                                identity.api_key_id, result.model["id"], total_tokens
+                            )
+                            quota_announced = True
+                        node["x_relay"] = x_relay()
+                        yield (
+                            "data: "
+                            + json.dumps(node, ensure_ascii=False, separators=(",", ":"))
+                            + "\n\n"
                         )
-                        if not usage_recorded:
-                            usage_recorded = True
-                            self._record_traffic_usage(result.model, prepared, usage, total_tokens)
-                        quota_used, quota_limit = self.quota.record(
-                            identity.api_key_id, result.model["id"], total_tokens
-                        )
-                        quota_announced = True
-                    node["x_relay"] = x_relay()
-                    yield (
-                        "data: "
-                        + json.dumps(node, ensure_ascii=False, separators=(",", ":"))
-                        + "\n\n"
-                    )
-                else:
-                    yield f"data: {pending}\n\n"
-                pending = await self._read_data_line(result.line_iter)
+                    else:
+                        yield f"data: {pending}\n\n"
+                    pending = await next_line()
+            except TimeoutError:
+                abort_code = "stream_timeout"
+                abort_message = "上游流式响应超时，已中止，请重试"
 
             if degenerate:
+                abort_code = "degenerate_output"
+                abort_message = "上游模型输出重复退化，已中止生成，请重试"
+            if (
+                abort_code is None
+                and prepared.modality == "vision"
+                and not "".join(content_parts).strip()
+                and not saw_tool_call
+            ):
+                abort_code = "empty_response"
+                abort_message = "上游模型未返回有效内容，请重试"
+            if abort_code is not None:
                 self.models.update_health(result.model["id"], 0.0)
                 logger.warning(
-                    "degenerate model output detected model=%s chars=%s; stream aborted",
+                    "stream aborted code=%s model=%s chars=%s",
+                    abort_code,
                     result.model["id"],
                     guarded_chars,
                 )
                 self.metrics.chat_requests.labels(result="false").inc()
                 self._op("chat_requests")
                 self._op("chat_failures")
+                self._record_failure(
+                    "stream",
+                    abort_code,
+                    abort_message,
+                    model=result.model,
+                    prepared=prepared,
+                )
                 error_payload = {
                     "error": {
-                        "message": "上游模型输出重复退化，已中止生成，请重试",
+                        "message": abort_message,
                         "type": "upstream_error",
-                        "code": "degenerate_output",
+                        "code": abort_code,
                     }
                 }
                 yield (
@@ -556,12 +645,26 @@ class RelayService:
             self._op("chat_requests")
             yield "data: [DONE]\n\n"
         except asyncio.CancelledError:
+            self._record_failure(
+                "stream",
+                "cancelled",
+                "客户端取消或连接中断",
+                model=result.model,
+                prepared=prepared,
+            )
             self.metrics.chat_requests.labels(result="false").inc()
             self._op("chat_requests")
             self._op("chat_failures")
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("streaming response failed after first chunk")
+            self._record_failure(
+                "stream",
+                "stream_error",
+                str(exc) or type(exc).__name__,
+                model=result.model,
+                prepared=prepared,
+            )
             self.metrics.chat_requests.labels(result="false").inc()
             self._op("chat_requests")
             self._op("chat_failures")
@@ -881,6 +984,16 @@ class RelayService:
                 parts.append(value)
         return parts
 
+    @staticmethod
+    def _stream_delta_has_tool_call(node: dict[str, Any]) -> bool:
+        choices = node.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return False
+        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+        if not isinstance(delta, dict):
+            return False
+        return bool(delta.get("tool_calls") or delta.get("function_call"))
+
     @classmethod
     def _capture_stream_content(cls, node: dict[str, Any], target: list[str]) -> None:
         if sum(len(item) for item in target) >= 200_000:
@@ -911,6 +1024,16 @@ class RelayService:
                         if isinstance(text, str) and text:
                             parts.append(text)
         return "".join(parts)
+
+    @staticmethod
+    def _response_has_tool_calls(response: dict[str, Any]) -> bool:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return False
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if not isinstance(message, dict):
+            return False
+        return bool(message.get("tool_calls") or message.get("function_call"))
 
     @staticmethod
     def _extract_content(response: dict[str, Any]) -> str:

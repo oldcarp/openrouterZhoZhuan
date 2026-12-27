@@ -621,3 +621,15 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
   - 流式：`stream_events` 逐分片累积尾部（含推理字段），每增长 200 字符检测一次；命中即停止转发后续分片，降模型健康分 0、记 `chat_requests{result=false}`，输出 SSE `{"error":{"code":"degenerate_output",...}}` 并结束（不发 `[DONE]`、不写会话、不扣额）。
   - `_stream_delta_parts` 抽取 delta 文本供转发与非流式检测共用；`_capture_stream_content` 语义保持不变（上限 20 万字符）。
 - 测试：新增 `tests/unit/test_output_guard.py` 2 项（token/短语循环识别、正常/短重复不误判）与 `tests/integration/test_output_guard_relay.py` 3 项（非流式退化自动切换、全部退化 503、流式约 600 字符处中止并降健康分）；全量 `pytest -q` **118 passed**（PG + Java），ruff/compileall 通过。
+
+
+### 3.1.29 第二十九轮：变体复读检测、流式总超时、视觉空回复与失败留痕（2026-12-28 凌晨）
+
+- 排查（12-27）：10:07–14:36 共 117 entry / 116 chat，111 成功、5 失败；8 个会话出现复读（“好的。我输出…我结束。”/“确认没有抓取.原因：代理未生效.下一步：管理员设置代理并重启 exe…”）由 `flint-v1.1`/`flint-latest` 产生；12-25 的 exact-period guard 只抓到 1 次（11:07:14 切换 flint-latest→flint-v1.1）。单次最大耗时 19 分钟（`flint-latest` 1,139,790ms）/17.2 分钟（`flint-v1.1`）；12 点 `flint-v1.1` completion 50,155 tokens。14:32–14:36：文本请求在 lightning/flint-latest/flint-v1.1/liquid 快速失败（0.5–1.1s、0 token），视觉 super-vl 失败，3 次视觉（one word+1x1 PNG）走 nano-omni 返回空正文且累计耗时 546 秒。
+- 改动：
+  - `app/output_guard.py`：新增 `_has_sentence_loop`（按 `[。.!?！？\n]+` 切句、归一化空白/小写；同句 ≥6 次，或 ≥4 次且重复字符占比 ≥15%，或样本 ≥300 字符且 ≥2 个重复句占比 ≥10%），与原有周期检测组合；用 12-24~12-27 会话样本校验（8/8 复读命中、正常与代码 0 误报）。
+  - `app/failure_log.py`：`record_chat_failure` 追加写入 `data_dir/chat_failures.jsonl`（time/stage/errorCode/message/modelId/upstreamStatus/modality/sessionId，超过 2MB 保留最近 500 条）；`read_chat_failures` 供查询。
+  - `app/api/admin_operations.py`：新增 `GET /v1/admin/failures?limit=1..500`（ADMIN）。
+  - `app/relay.py`：非流式/流式上游失败、请求级 ApiError、流式退化/取消/异常均写失败记录；`stream_events` 启用 `RELAY_STREAM_TIMEOUT_MS` 总时长上限（默认 300s，读下一分片用剩余时间 `asyncio.wait_for`），超时/退化/视觉空正文统一中止为 SSE `{"error":{"code":...}}`（不发 `[DONE]`、不写会话/不扣额、健康分 0）；非流式视觉空正文（无 content 且无 tool_calls）抛 `empty_response` 自动切换下一候选。
+  - `.env.example` 为 `RELAY_STREAM_TIMEOUT_MS` 补充注释；文档同步 README/DEVELOPMENT/报告/上线与卡控文档。
+- 测试：新增 1 项单测（变体中文复读）与 2 项集成测试（流式总超时中止+失败记录、视觉空回复切换+失败记录），更新原退化测试为变体复读文本；无 PG 环境 `115 passed + 6 skipped`；有 PG + Java 全量基线 121 项（本次本机应用控制策略拦截 psycopg DLL，5 项 PG 专用测试与 Java 项未能在本机执行，非代码失败；此前 118 项基线在 PG 上已通过）。ruff/compileall 通过。
