@@ -701,3 +701,11 @@
 - 12-27 记录：117 entry / 116 chat、111 成功 5 失败；8 个会话出现 flint 兄弟模型复读（“好的。我输出…我结束。”等变体）；最大延迟 19 分钟（`RELAY_STREAM_TIMEOUT_MS` 未生效）；14:32–14:36 文本请求 4 模型快速失败、super-vl 视觉失败、nano-omni 视觉 3 次空正文（最长 182s/累计 546s）。原 exact-period guard 只捕获 11:07:14 一次。
 - 增强：`output_guard` 增加变体复读（句子重复频率与占比）；`stream_events` 落地流式总超时 `RELAY_STREAM_TIMEOUT_MS`（默认 300s）；非流式/流式视觉空正文判定 `empty_response`；所有失败（上游/请求/流式退化/超时/空回复/取消/异常）写入 `data_dir/chat_failures.jsonl` 并开放 `GET /v1/admin/failures`（ADMIN）。
 - 测试：`tests/unit/test_output_guard.py` +1、`tests/integration/test_output_guard_relay.py` +2；无 PG 环境 `115 passed + 6 skipped`；PG 环境 5 项测试因本机应用控制策略拦截 psycopg DLL 未执行（环境原因），Java 演练项同。ruff/compileall 通过。
+
+
+## 38. 免费模型改由 OpenRouter 模型猎手定时筛选并运行中注入（2026-12-28 下午）
+
+- 背景：内置每日探测只判断 3 次 ping 成功与否，无法排序性能/稳定性也未排除 1.7B 弱模型；改由定时任务调用「OpenRouter 模型猎手」专家筛选并注入应用。
+- 时间：查询 OpenRouter 文档/状态确认模型目录持续更新、免费额度每日 00:00 UTC 重置（北京时间 08:00）；新自动化每日 08:00 运行，备份自动化改为 08:10、Windows 兜底任务改为 08:15。
+- 实现：`POST /v1/admin/models/import` + `ModelService.import_catalog`（仅 `:free`、梯队写入、事务替换、审计）；`app/scheduling.py` 对 tier 模型按梯队/优先级顺序调度并支持健康回落；`scripts/daily_free_model_inject.py` 负责实测 3 次、分梯队、排除弱模型与运行中注入；内置每日探测默认关闭。
+- 线上验证：首次注入修复重叠 ID 唯一约束问题后重跑成功；最终 5 个模型（S: `recursive/flint-v1.1`、`~recursive/flint-latest`；A: `nemotron-3.5-super-vl`、`nano-omni-30b-a3b-reasoning`、`nemotron-3.5-lightning`），线上 PID 不变、`/v1/models` 200、调度命中 `recursive/flint-v1.1`、聊天 200；无 PG 测试 `118 passed + 6 skipped`。

@@ -633,3 +633,13 @@ Python 重写不再是空骨架：目前已能用 `python -m app` 启动真实 U
   - `app/relay.py`：非流式/流式上游失败、请求级 ApiError、流式退化/取消/异常均写失败记录；`stream_events` 启用 `RELAY_STREAM_TIMEOUT_MS` 总时长上限（默认 300s，读下一分片用剩余时间 `asyncio.wait_for`），超时/退化/视觉空正文统一中止为 SSE `{"error":{"code":...}}`（不发 `[DONE]`、不写会话/不扣额、健康分 0）；非流式视觉空正文（无 content 且无 tool_calls）抛 `empty_response` 自动切换下一候选。
   - `.env.example` 为 `RELAY_STREAM_TIMEOUT_MS` 补充注释；文档同步 README/DEVELOPMENT/报告/上线与卡控文档。
 - 测试：新增 1 项单测（变体中文复读）与 2 项集成测试（流式总超时中止+失败记录、视觉空回复切换+失败记录），更新原退化测试为变体复读文本；无 PG 环境 `115 passed + 6 skipped`；有 PG + Java 全量基线 121 项（本次本机应用控制策略拦截 psycopg DLL，5 项 PG 专用测试与 Java 项未能在本机执行，非代码失败；此前 118 项基线在 PG 上已通过）。ruff/compileall 通过。
+
+
+### 3.1.30 第三十轮：免费模型改由 OpenRouter 模型猎手定时筛选并运行中注入（2026-12-28 下午）
+
+- 背景：OpenRouter 目录/免费额度状态每日变化，内置探测只按 3 次 ping 判可用、缺乏性能/稳定性梯队与弱模型排除；改为定时任务调用本地「OpenRouter 模型猎手」专家（`openrouter-model-scout`）筛选后注入应用。
+- 时间依据：OpenRouter 模型目录接口持续更新（边缘缓存 120s），每日免费模型额度在 00:00 UTC 重置（北京时间 08:00）；定时任务安排每日 08:00（北京时间），备份任务跟随至 08:10（WorkBuddy 自动化）/08:15（Windows 计划任务兜底）。
+- 应用改动：`ModelService.import_catalog`（只接受 `:free`，按 S/A/B/C/D 梯队与顺序写入优先级 `0..`、置 `china_available=true/health_score=100`，单事务替换目录，不重启进程）；`POST /v1/admin/models/import`（管理员 + 审计 `model.catalog.import`）；`app/scheduling.py` 对带 `tier` 的模型按 梯队→梯队内优先级→评分 排序，健康分 0 自动回落下一梯队；未分级旧目录保持原七规则评分排序；`RELAY_DAILY_MODEL_CHECK_ENABLED` 默认改为 `false`（`.env` 同步关闭），避免内置探测覆盖精选清单。
+- 筛选脚本：`scripts/daily_free_model_inject.py` 拉取 OpenRouter 全部 `:free` 模型，每模型最多 3 次、间隔 4s、单次超时 15s 探测；按成功率/延迟/能力与兼容性先验计分并分 S/A/B/C/D 梯队，排除探测不通过、不支持 tools、参数 <7B（如 liquid 1.7B）模型；`--apply` 调用管理员导入接口，报告写入 `D:/WeiXiaoChengXv/relay-infra/daily-models/`。
+- 定时任务：新建「每日免费模型筛选与注入（OpenRouter 模型猎手）」自动化（每天 08:00，绑定 expertId `openrouter-model-scout`）；现有备份自动化与 Windows 计划任务跟随到 08:10 / 08:15。
+- 测试：新增 `tests/integration/test_curated_models.py` 3 项（运行中导入与梯队调度/健康回落、拒绝非免费或非法梯队、重叠 ID 干净替换）；无 PG 环境 `118 passed + 6 skipped`，ruff/compileall 通过；线上注入验证 PID 不变、说明接口返回 5 个模型（S：2 个 flint；A：3 个 nemotron）、文本工具请求命中 `recursive/flint-v1.1:free`、聊天 200。

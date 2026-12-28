@@ -79,9 +79,9 @@ class Settings(BaseSettings):
     relay_quota_default_daily_token_limit: int = 1_000_000_000
     relay_quota_default_request_window_limit: int = Field(default=0, ge=0)
     relay_background_tasks_enabled: bool = True
-    # 每日模型检查：启动先执行一次，此后每天本地 00:00 刷新免费目录，
-    # 每个模型间隔询问 N 次（默认 3 次，间隔 10 秒），成功 >= 多数（2/3）则当日可用。
-    relay_daily_model_check_enabled: bool = True
+    # 内置每日模型检查默认关闭：免费模型清单由外部筛选流程（OpenRouter 模型猎手定时任务）
+    # 通过管理员导入接口在运行中更新，避免内置探测覆盖精选梯队。
+    relay_daily_model_check_enabled: bool = False
     relay_daily_model_check_attempts: int = Field(default=3, ge=1, le=10)
     relay_daily_model_check_interval_seconds: int = Field(default=10, ge=0, le=3600)
     # 模型池全空/当日判定全部失败后的恢复重试间隔（秒），重试时每模型仅探测 1 次

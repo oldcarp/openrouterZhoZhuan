@@ -72,6 +72,15 @@ DEFAULT_MODELS: list[dict[str, Any]] = [
 ]
 
 
+TIER_PRIORITY_BASE = {"S": 0, "A": 10, "B": 20, "C": 30, "D": 40}
+
+
+def tier_rank(raw: Any) -> int:
+    if raw is None:
+        return 0
+    return {"S": 0, "A": 1, "B": 2, "C": 3, "D": 4}.get(str(raw).strip().upper(), 4)
+
+
 def is_china_available(model_id: str) -> bool:
     """首次导入时的可用性引导提示；不代表永久白名单，动态状态由探测结果覆盖。"""
     return model_id in CHINA_AVAILABLE_MODEL_IDS or model_id.startswith(
@@ -221,6 +230,129 @@ class ModelService:
             for model in deduped.values():
                 self._insert_model(conn, model)
         return sorted(deduped.values(), key=self._sort_key)
+
+    def import_catalog(
+        self, items: list[dict[str, Any]], replace: bool = True
+    ) -> list[dict[str, Any]]:
+        """由外部筛选流程（如 OpenRouter 模型猎手定时任务）在运行中导入精选免费模型。
+
+        不重启服务；一次性写入梯队/优先级并置为当日可用。只接受 :free 模型。
+        """
+        if not items:
+            raise ApiError.bad_request("模型列表不能为空")
+        existing = {model["id"]: model for model in self.list_all()}
+        now = utc_now_ms()
+        normalized: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        tier_counts: dict[str, int] = {}
+        for raw in items:
+            model_id = str(raw.get("id") or "").strip()
+            if not model_id or ":free" not in model_id:
+                raise ApiError.bad_request(
+                    f"仅支持免费模型（id 需包含 :free）：{model_id or '<empty>'}"
+                )
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            tier = str(raw.get("tier") or "B").strip().upper()
+            if tier not in TIER_PRIORITY_BASE:
+                raise ApiError.bad_request(f"未知梯队：{tier}（支持 S/A/B/C/D）")
+            prior = existing.get(model_id) or {}
+            raw_modalities = raw.get("input_modalities")
+            if raw_modalities is None:
+                modalities = list(prior.get("input_modalities") or ["text"])
+            else:
+                modalities = [str(item) for item in raw_modalities if item]
+            raw_params = raw.get("supported_parameters")
+            if raw_params is None:
+                parameters = list(prior.get("supported_parameters") or [])
+            else:
+                parameters = [str(item) for item in raw_params if item]
+            raw_tools = raw.get("tools")
+            tools = (
+                bool(raw_tools)
+                if raw_tools is not None
+                else bool(
+                    prior.get("tools") or "tools" in parameters or "tool_choice" in parameters
+                )
+            )
+            raw_reasoning = raw.get("reasoning")
+            reasoning = (
+                bool(raw_reasoning)
+                if raw_reasoning is not None
+                else bool(
+                    prior.get("reasoning")
+                    or "reasoning" in parameters
+                    or "reasoning_effort" in parameters
+                )
+            )
+            context_length = raw.get("context_length")
+            if context_length is None:
+                context_length = prior.get("context_length")
+            modality = str(
+                raw.get("modality")
+                or prior.get("modality")
+                or ("vision" if any(item != "text" for item in modalities) else "text")
+            )
+            raw_priority = raw.get("priority")
+            if raw_priority is not None:
+                try:
+                    priority = max(0, min(99, int(raw_priority)))
+                except (TypeError, ValueError):
+                    priority = TIER_PRIORITY_BASE[tier]
+            else:
+                offset = min(tier_counts.get(tier, 0), 9)
+                priority = min(99, TIER_PRIORITY_BASE[tier] + offset)
+            tier_counts[tier] = tier_counts.get(tier, 0) + 1
+            normalized.append(
+                {
+                    "id": model_id,
+                    "name": str(raw.get("name") or prior.get("name") or model_id)[:256],
+                    "context_length": int(context_length) if context_length is not None else None,
+                    "input_cost": 0.0,
+                    "output_cost": 0.0,
+                    "reasoning": reasoning,
+                    "tools": tools,
+                    "modality": modality,
+                    "category": str(
+                        raw.get("category")
+                        or prior.get("category")
+                        or ("VISION_PRIMARY" if modality == "vision" else "TEXT_PRIMARY")
+                    ),
+                    "description": str(
+                        raw.get("description")
+                        or prior.get("description")
+                        or "OpenRouter 模型猎手每日筛选"
+                    )[:1024],
+                    "input_modalities": modalities,
+                    "supported_parameters": parameters,
+                    "enabled": bool(raw.get("enabled", True)),
+                    "priority": str(priority),
+                    "tier": tier,
+                    "health_score": 100.0,
+                    "china_available": True,
+                    "updated_at": now,
+                    "rate_limited_until": None,
+                    "rate_limit_count": 0,
+                    "last_probed_at": now,
+                }
+            )
+        keep = [model["id"] for model in normalized]
+        with self.database.engine.begin() as conn:
+            if replace:
+                conn.execute(delete(MODELS))
+            else:
+                for model_id in keep:
+                    conn.execute(delete(MODELS).where(MODELS.c.id == model_id))
+            for model in normalized:
+                self._insert_model(conn, model)
+        logger.info(
+            "model catalog imported source=external replace=%s models=%s tiers=%s",
+            replace,
+            len(normalized),
+            {tier: sum(1 for m in normalized if m["tier"] == tier) for tier in TIER_PRIORITY_BASE},
+        )
+        return sorted(normalized, key=self._sort_key)
 
     def mark_rate_limited(self, model_id: str, until_ms: int) -> None:
         with self.database.engine.begin() as conn:

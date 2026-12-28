@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from .config import Settings
 from .db import RELAY_SCHEDULING_RULES, Database, utc_now_ms
 from .errors import ApiError
+from .models.service import tier_rank
 
 BUCKET_COUNT = 10_000
 MAX_WEIGHT = 100.0
@@ -519,14 +520,33 @@ def explain_models(
                 "rules": rules,
             }
         )
-    evaluations.sort(
-        key=lambda item: (
+    tier_by_model = {str(model.get("id")): model.get("tier") for model in candidates}
+
+    def _tier_order(item: dict[str, Any]) -> int:
+        tier = tier_by_model.get(item["modelId"])
+        if tier is None:
+            return 0
+        health = float(item["healthScore"] or 0.0) if item["healthScore"] is not None else 0.0
+        if not item["eligible"] or health <= 0.0:
+            return 99
+        return tier_rank(tier)
+
+    def _two_way_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
+        priority = _parse_priority_sort(item["priority"])
+        health = float(item["healthScore"]) if item["healthScore"] is not None else 0.0
+        if tier_by_model.get(item["modelId"]) is None:
+            # 未分级模型保持原七规则评分排序（兼容旧目录）
+            return (not item["eligible"], 0, float(item["totalScore"]), -health, priority)
+        # 外部精选梯队：先按梯队、再按梯队内优先级顺序，最后用评分兜底
+        return (
             not item["eligible"],
+            _tier_order(item),
+            priority,
             float(item["totalScore"]),
-            -(float(item["healthScore"]) if item["healthScore"] is not None else 0.0),
-            _parse_priority_sort(item["priority"]),
+            -health,
         )
-    )
+
+    evaluations.sort(key=_two_way_sort_key)
     eligible = [item for item in evaluations if item["eligible"]]
     selected = eligible[0]["modelId"] if eligible else None
     return {
